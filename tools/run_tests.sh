@@ -23,6 +23,7 @@ make -C host -s
 host/bjl_host selftest
 host/airprint_jobs_test
 host/ufr2_failure_test
+host/ricoh_test | tail -1
 host/ufr2_host selftest | tail -1
 host/scan_host selftest 2>/dev/null | tail -1
 tools/test_scan_drivers.sh

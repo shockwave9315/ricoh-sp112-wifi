@@ -20,6 +20,22 @@ extern "C" {
 typedef struct airprint_http airprint_http_t;   // one HTTP request/response
 struct printer_driver;                          // printer_driver.h
 
+// What a printer that is asked for its status says it is doing
+enum {
+    PRINTER_UNCLEAR,            // no answer, or one that does not tell
+    PRINTER_READY,              // nothing left to do
+    PRINTER_WORKING,            // warming up, printing
+    PRINTER_NEEDS_HELP,         // waits for somebody (paper, a cover), or is broken
+};
+
+// The jobs a printer took whole: is it done with them?
+enum {
+    PRINTER_JOBS_DONE,          // yes, or it is a printer that cannot tell
+    PRINTER_JOBS_PRINTING,
+    PRINTER_JOBS_UNHEARD,       // not yet, and it has not said anything clear for a while
+    PRINTER_JOBS_LOST,          // unplugged before it said so
+};
+
 typedef struct {
     bool connected;             // printer attached and usable
     bool busy;                  // printer in use by something else (local test page)
@@ -30,12 +46,15 @@ typedef struct {
     struct {
         const char *name;       // "Black", "Color"
         const char *color;      // "#000000", "#00FFFF#FF00FF#FFFF00"
+        const char *type;       // "toner", NULL = "ink"
         int level;              // 0..100, -2 unknown, -3 some remaining
     } supply[AIRPRINT_MAX_SUPPLIES];
     int nsupplies;
     bool absent;                // no printer model for this queue (an empty slot): hidden, refuses jobs
     bool unsupported;           // a device is attached but no driver knows it: refuses jobs
     char device[64];            // the attached device's USB maker + product, "" if none
+    int activity;               // PRINTER_READY ...: set by the driver
+    int jobs;                   // PRINTER_JOBS_*: set by the platform
 } airprint_status_t;
 
 typedef struct {
@@ -58,6 +77,7 @@ typedef struct {
     int (*job_sync)(void *ctx, const char *what);   // a driver's handshake point (e.g. "StartJob"): flush + wait;
                                                     // what NULL: flush only
     int (*job_close)(void *ctx, bool ok);       // < 0: the job's data did not all reach the printer
+    void (*job_taken)(void *ctx);               // after job_close: the printer has the whole document
     void (*job_cancel)(void *ctx);              // asynchronous cancel of the running job
     void (*job_state)(void *ctx, bool printing);    // e.g. LED
     void (*identify)(void *ctx);                // Identify-Printer (blink LED)

@@ -11,6 +11,7 @@ import {
   type PrinterState,
   type ScanState,
 } from './devicestate';
+import { tr } from './i18n';
 
 export type { Job, Paper, PrinterState, ScanState, Supply } from './devicestate';
 
@@ -113,5 +114,5 @@ export async function refresh() {
 
 export function inkSummary(p: PrinterState | null): string {
   if (!p || !p.supplies.length) return '';
-  return p.supplies.map((s) => `${s.name} ${s.level >= 0 ? s.level + '%' : '?'}`).join(' · ');
+  return p.supplies.map((s) => `${tr(s.name)} ${s.level >= 0 ? (p.color ? `${s.level}%` : tr('about {0}%', s.level)) : '?'}`).join(' · ');
 }

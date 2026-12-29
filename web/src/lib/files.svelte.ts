@@ -5,6 +5,7 @@ import * as db from './db';
 import type { StoredFile } from './db';
 import { imageDpi } from './imageinfo';
 import { canvasBlob, cachedSource, forgetSource, isPdf, openSource, renderThumb, type Source } from './source';
+import { tr } from './i18n';
 
 export type { StoredFile };
 
@@ -31,7 +32,7 @@ export async function loadFiles() {
     all.sort((a, b) => b.created - a.created);
     files.list = all;
   } catch (e) {
-    files.error = `Cannot open the file store: ${(e as Error).message}`;
+    files.error = tr('Cannot open the file store: {0}', (e as Error).message);
   }
   files.loaded = true;
 }

@@ -41,7 +41,7 @@ TYPES = {
     ".woff2": "font/woff2",
 }
 SOURCES = ("src", "public", "index.html", "package.json", "package-lock.json", "vite.config.ts", "svelte.config.js",
-           "tsconfig.json")
+           "tsconfig.json", ".env.production")
 
 
 def log(msg):

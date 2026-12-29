@@ -8,7 +8,8 @@ AIRPRINT = ../components/airprint/airprint.c ../components/airprint/ipp.c ../com
 PRINTERS = ../components/printers/printers.c ../components/printers/canon_pixma.c ../components/printers/canon_ufr2.c ../components/printers/tp_label.c \
            ../components/printers/brother_hbp.c ../components/printers/brother_laser.c \
            ../components/printers/hp_pcl3gui.c ../components/printers/hp_deskjet.c \
-           ../components/printers/kyocera_kpsl.c ../components/printers/jbig/jbig.c ../components/printers/jbig/jbig_ar.c
+           ../components/printers/kyocera_kpsl.c ../components/printers/jbig/jbig.c ../components/printers/jbig/jbig_ar.c \
+           ../components/printers/ricoh_ddst.c ../components/printers/jbig/jbig85.c
 WEBUI = ../components/webui/webui.c ../components/webui/web_assets.c
 SCAN_CORE = ../components/scanner/pixma_scan.c ../components/scanner/iclass_scan.c ../components/scanner/jpeg_enc.c ../components/scanner/fake_scanner.c
 SCANNER = $(SCAN_CORE) ../components/scanner/shared_buf.c ../components/scanner/scan_service.c
@@ -17,7 +18,7 @@ INC = -I../components/canon_bjl/include -I../components/airprint/include -I../co
       -I../components/scanner/include -I../components/scanner -I../components/webui/include \
       -I../components/oled/include -I../components/printers/include -I../components/printers/jbig -I../components/printers
 
-all: bjl_host airprint_host scan_host oled_host rastertoprinter ufr2_host airprint_jobs_test ufr2_failure_test
+all: bjl_host airprint_host scan_host oled_host rastertoprinter ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test
 
 bjl_host: bjl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.c ../components/canon_bjl/include/*.h \
           ../components/airprint/include/printer_driver.h
@@ -60,6 +61,14 @@ airprint_jobs_test: airprint_jobs_test.c $(AIRPRINT) $(PRINTERS) $(BJL) ../compo
 ufr2_failure_test: ufr2_failure_test.c ../components/printers/canon_ufr2.c ../components/printers/canon_ufr2.h ../components/airprint/include/printer_driver.h
 	$(CC) $(CFLAGS) $(INC) ufr2_failure_test.c -o $@
 
+# the Ricoh driver against JBIG-KIT's page encoder; it includes ricoh_ddst.c
+ricoh_test: ricoh_test.c ../components/printers/ricoh_ddst.c ../components/printers/jbig/*.c ../components/printers/jbig/*.h
+	$(CC) $(CFLAGS) $(INC) ricoh_test.c $(addprefix ../components/printers/jbig/,jbig.c jbig85.c jbig_ar.c) -o $@
+
+# damaged documents and requests (fuzz_test <seconds> <seed>)
+fuzz_test: fuzz_test.c ../components/airprint/raster.c ../components/airprint/ipp.c ../components/airprint/printer_driver.c ../components/printers/ricoh_ddst.c ../components/printers/jbig/*.c ../components/printers/jbig/*.h
+	$(CC) $(CFLAGS) $(INC) fuzz_test.c ../components/airprint/raster.c ../components/airprint/ipp.c ../components/airprint/printer_driver.c ../components/printers/ricoh_ddst.c $(addprefix ../components/printers/jbig/,jbig.c jbig85.c jbig_ar.c) -o $@
+
 # the Kyocera driver against rastertokpsl-re (kpsl_host.c; needs libcups, so not in all)
 kpsl_host: kpsl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.c
 	$(CC) $(CFLAGS) -Wno-deprecated-declarations $(INC) kpsl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.c -lcups -lm -o $@
@@ -68,4 +77,4 @@ kpsl_host: kpsl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.
 bjl_host airprint_host kpsl_host: ../components/printers/jbig/*.h ../components/airprint/include/printer_driver.h
 
 clean:
-	rm -rf bjl_host airprint_host scan_host oled_host rastertoprinter kpsl_host ufr2_host airprint_jobs_test ufr2_failure_test out *.prn *.png *.raw
+	rm -rf bjl_host airprint_host scan_host oled_host rastertoprinter kpsl_host ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test fuzz_test out *.prn *.png *.raw

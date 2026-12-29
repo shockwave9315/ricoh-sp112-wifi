@@ -27,6 +27,11 @@ void debug_log_start(size_t ring_size);
 // true (printing, scanning).
 esp_err_t debug_server_start(bool (*busy)(void));
 
+// The same for a board that is not in debug mode, for whoever knows the
+// password (REMOTE_PASSWORD, remote_auth.h): /info, /log and /ota, nothing
+// else, and everything encrypted.
+esp_err_t remote_server_start(const char *password, bool (*busy)(void));
+
 // For a freshly updated image (pending verification): waits until healthy()
 // has held for settle_s seconds, then marks the image valid; rolls back and
 // reboots if that does not happen within timeout_s. Returns at once for an

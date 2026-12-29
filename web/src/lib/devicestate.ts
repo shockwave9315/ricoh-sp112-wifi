@@ -1,6 +1,7 @@
 // The server's live state (GET /events, /api/state; components/airprint/events.c):
-// {"printers": [P0, P1], "scan": {...}}. Plain TypeScript (no imports, no
-// runes) so the node tests can load it; device.svelte.ts keeps it reactive.
+// {"printers": [P0, P1], "scan": {...}}. Plain TypeScript (no runes) so the
+// node tests can load it; device.svelte.ts keeps it reactive.
+import { server, tr } from './i18n.ts';
 
 export interface Supply {
   name: string;
@@ -17,6 +18,8 @@ export interface Job {
   pages: number;
   bytes: number;
   time: number; // when it was created or ended, s since 1970 (device clock)
+  printing?: boolean; // completed, but the printer has not said yet that it is done with it
+  unconfirmed?: boolean; // completed, and the printer does not say, or went away before it did
 }
 
 // sizes in 1/100 mm
@@ -163,25 +166,65 @@ export function canScan(st: DeviceState): boolean {
   return !!st.scan?.scanner;
 }
 
+// a sheet of a finished job is still on its way
+export function isPrinting(p: PrinterState): boolean {
+  return p.jobs.some((j) => j.printing && !j.unconfirmed);
+}
+
+// somebody has to do something at the printer
+const isUrgent = (reason: string) => /-error$|^media-.*-warning$/.test(reason);
+
+export function needsHelp(p: PrinterState): boolean {
+  return p.reasons.some(isUrgent);
+}
+
+// a finished job of which the printer still says nothing clear
+export function isUnheard(p: PrinterState): boolean {
+  return p.jobs.some((j) => j.printing && j.unconfirmed);
+}
+
+// a job's label and tone. The server is done with a job once the printer has
+// all of it; the sheet may still be on its way, or wait for paper.
+export function jobLabel(p: PrinterState, j: Job): [string, string] {
+  if (j.state === 'completed' && j.unconfirmed) return [tr('Sent, not confirmed'), 'warn'];
+  if (j.state === 'processing' || (j.state === 'completed' && j.printing)) {
+    if (p.reasons.some((r) => r.startsWith('media-') && isUrgent(r))) return [tr('Waiting for paper'), 'warn'];
+    if (p.reasons.some(isUrgent)) return [tr('Waiting for the printer'), 'warn'];
+    return [tr('Printing'), 'busy'];
+  }
+  const LABELS: Record<Job['state'], [string, string]> = {
+    pending: [tr('Waiting'), 'busy'],
+    held: [tr('Held'), 'warn'],
+    processing: [tr('Printing'), 'busy'],
+    completed: [tr('Done'), 'ok'],
+    canceled: [tr('Canceled'), ''],
+    aborted: [tr('Failed'), 'err'],
+  };
+  return LABELS[j.state] || [j.state, ''];
+}
+
 // one line of status, as in the navigation
 export function statusLine(p: PrinterState, scanning: boolean): string {
-  if (!p.supported) return `${p.device || 'This printer'}: not supported`;
-  if (!p.connected) return 'Printer not connected';
+  if (!p.supported) return tr('{0}: not supported', p.device || tr('This printer'));
+  if (!p.connected) return tr('Printer not connected');
+  if (needsHelp(p)) return server(p.message);
   const job = p.jobs.find((j) => j.id === p.active);
-  if (job && job.state === 'processing') return `Printing · page ${job.pages + 1}`;
-  if (scanning && p.scanner) return 'Busy scanning';
-  if (p.reasons.some((r) => r.endsWith('-error'))) return p.message;
+  if (job && job.state === 'processing') return tr('Printing · page {0}', job.pages + 1);
+  if (scanning && p.scanner) return tr('Busy scanning');
+  if (isPrinting(p)) return tr('Printing');
+  if (isUnheard(p)) return tr('Sent, not confirmed');
   const low = p.supplies.find((s) => s.level >= 0 && s.level <= 10);
-  return low ? `Ready · ${low.name} ${p.color ? 'ink' : 'toner'} low` : 'Ready';
+  if (!low) return tr('Ready');
+  return p.color ? tr('Ready · {0} ink low', tr(low.name)) : tr('Ready · {0} toner low', tr(low.name));
 }
 
 // the navigation's line for all printers: one printer reads as before
 export function summaryLine(list: PrinterState[], scanning: boolean): string {
   const v = visible(list);
-  if (!v.length) return 'Unavailable';
+  if (!v.length) return tr('Unavailable');
   const owner = scannerOwner(list);
   if (v.length === 1) return statusLine(v[0], scanning && v[0] === owner);
   const lines = v.map((p) => statusLine(p, scanning && p === owner));
-  if (lines.every((l) => l === 'Ready')) return `${v.length} printers ready`;
-  return v.map((p, i) => `${p.name || p.device || 'Printer ' + (p.id + 1)}: ${lines[i]}`).join(' · ');
+  if (lines.every((l) => l === tr('Ready'))) return tr('{0} printers ready', v.length);
+  return v.map((p, i) => `${p.name || p.device || tr('Printer {0}', p.id + 1)}: ${lines[i]}`).join(' · ');
 }

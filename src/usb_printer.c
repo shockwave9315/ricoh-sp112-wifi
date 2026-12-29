@@ -32,6 +32,7 @@ static const char *TAG = "usb_printer";
 #define MSG_BUF_SIZE 4096       // reassembly of one XML reply (status is ~1 KB)
 #define IN_POLL_IDLE_MS 2000    // back-channel poll interval; every read returns
 #define IN_POLL_JOB_MS 250      // a fresh ~1 KB status, so don't read back-to-back
+#define OUT_BLOCKED_MS 3000     // no data taken for this long: the printer waits for something
 #define OUT_STALL_LIMIT_MS 120000   // a printer taking no data this long, without reporting
                                     // paper out or an error, ends the job
 #define CTRL_TIMEOUT_MS 5000    // behind a hub a busy printer can be slow on EP0
@@ -97,8 +98,11 @@ typedef struct {
     SemaphoreHandle_t scan_out_sem, scan_in_sem;
 
     // job state
-    volatile bool job_active;           // a print job or a scan holds the device
+    atomic_bool job_active;             // a print job or a scan holds the device: set by claim_device only
     volatile bool cancel;
+    volatile bool waiting;              // usb_printer_set_waiting
+    bool held;                          // log_stall last saw a reason to wait
+    volatile TickType_t wait_end;       // when a reason to wait was last over
     volatile bool stalled;              // the printer took no data for OUT_STALL_LIMIT_MS: the job gave up
     volatile usb_transfer_status_t out_status;  // first failed OUT status in the job
     volatile usb_transfer_status_t out_failed;  // a failed OUT status not yet recovered (pipe halted)
@@ -831,13 +835,26 @@ bool usb_printer_get_info(int slot, usb_printer_info_t *out)
 }
 
 // Claims the device for a print job or a scan.
+static atomic_bool s_hold;
+
+void usb_printer_hold(bool hold)
+{
+    atomic_store(&s_hold, hold);
+}
+
+// Takes the device for a job or a scan. Looks at s_hold only then: an update
+// sets it first and looks for a job after, so one of them sees the other.
 static bool claim_device(printer_t *p)
 {
-    xSemaphoreTake(p->lock, portMAX_DELAY);
-    bool ok = !p->job_active;
-    p->job_active = true;
-    xSemaphoreGive(p->lock);
-    return ok;
+    bool idle = false;
+    if (!atomic_compare_exchange_strong(&p->job_active, &idle, true))
+        return false;       // left as it is: the holder may be letting go of it right now
+    // looked at only now, too: a printer unplugged meanwhile is torn down once nobody holds it
+    if (atomic_load(&s_hold) || p->gone || !p->connected) {
+        p->job_active = false;
+        return false;
+    }
+    return true;
 }
 
 esp_err_t usb_printer_job_begin(int slot)
@@ -867,7 +884,9 @@ esp_err_t usb_printer_job_begin(int slot)
     p->resp_len = 0;
     p->resp[0] = 0;
     xSemaphoreGive(p->lock);
-    p->job_active = true;
+    p->waiting = false;
+    p->held = false;
+    p->wait_end = p->out_progress;
     return ESP_OK;
 }
 
@@ -894,11 +913,18 @@ static bool log_stall(printer_t *p, TickType_t since)
     uint8_t st = 0;
     bool waiting_ok = false;
     esp_err_t perr = usb_printer_port_status(p->slot, &st);
-    // sampled after the status request (up to 5 s): a transfer may have completed meanwhile
-    TickType_t progress = p->out_progress;
-    TickType_t last = progress - since < 0x80000000u ? progress : since;
     if (perr == ESP_OK)
         waiting_ok = (st & 0x20) || !(st & 0x08);       // paper empty, or the printer reports an error
+    waiting_ok |= p->waiting;
+    // once the reason is gone, the printer gets the whole limit to go on
+    if (waiting_ok || p->held)
+        p->wait_end = xTaskGetTickCount();
+    p->held = waiting_ok;
+    // sampled after the status request (up to 5 s): a transfer may have completed meanwhile
+    TickType_t progress = p->out_progress, wait_end = p->wait_end;
+    TickType_t last = progress - since < 0x80000000u ? progress : since;
+    if (wait_end - last < 0x80000000u)
+        last = wait_end;
     bool give_up = !waiting_ok && xTaskGetTickCount() - last > pdMS_TO_TICKS(OUT_STALL_LIMIT_MS);
     if (give_up)
         ESP_LOGE(TAG, "[%d] printer took no data for %lus: giving up the job", p->slot,
@@ -1096,6 +1122,33 @@ esp_err_t usb_printer_port_status(int slot, uint8_t *status)
         ESP_LOGW(TAG, "GET_PORT_STATUS not supported: no paper status from this printer");
     }
     return (err == ESP_OK && got != 1) ? ESP_FAIL : err;
+}
+
+int usb_printer_control_in(int slot, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf,
+                           size_t len)
+{
+    printer_t *p = slot_of(slot);
+    if (!p || !(type & USB_BM_REQUEST_TYPE_DIR_IN))
+        return -1;
+    size_t got = 0;
+    return ctrl_request(p, type, request, value, index, (uint16_t)len, buf, &got) == ESP_OK ? (int)got : -1;
+}
+
+void usb_printer_set_waiting(int slot, bool waiting)
+{
+    printer_t *p = slot_of(slot);
+    if (!p)
+        return;
+    if (p->waiting && !waiting)
+        p->wait_end = xTaskGetTickCount();      // before the flag: log_stall reads them the other way round
+    p->waiting = waiting;
+}
+
+bool usb_printer_blocked(int slot)
+{
+    printer_t *p = slot_of(slot);
+    return p && p->job_active && atomic_load(&p->out_inflight) > 0 &&
+           xTaskGetTickCount() - p->out_progress > pdMS_TO_TICKS(OUT_BLOCKED_MS);
 }
 
 // ---------------------------------------------------------------------------

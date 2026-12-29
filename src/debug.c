@@ -12,6 +12,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_attr.h"
+#include "esp_check.h"
 #include "esp_core_dump.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -28,6 +29,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "local_config.h"
+#include "remote_auth.h"
 #include "symtab.h"
 
 static const char *TAG = "debug";
@@ -315,14 +317,16 @@ static void restart_cb(void *arg)
     esp_restart();
 }
 
+static atomic_bool s_restarting;
+
 static void restart_soon(void)
 {
-    static esp_timer_handle_t t;
-    if (!t) {
-        const esp_timer_create_args_t a = {.callback = restart_cb, .name = "restart"};
-        esp_timer_create(&a, &t);
-    }
-    esp_timer_start_once(t, 1000 * 1000);   // after the response is out
+    if (atomic_exchange(&s_restarting, true))
+        return;
+    esp_timer_handle_t t;
+    const esp_timer_create_args_t a = {.callback = restart_cb, .name = "restart"};
+    if (esp_timer_create(&a, &t) != ESP_OK || esp_timer_start_once(t, 1000 * 1000) != ESP_OK)   // after the response is out
+        esp_restart();
 }
 
 static esp_err_t root_get(httpd_req_t *req)
@@ -342,11 +346,8 @@ static esp_err_t root_get(httpd_req_t *req)
                      "tools/remote.py does all of this.\n");
 }
 
-static esp_err_t info_get(httpd_req_t *req)
+static void info_text(char *out)
 {
-    char *out = malloc(INFO_SIZE);
-    if (!out)
-        return send_text(req, "500 Internal Server Error", "no memory\n");
     const esp_app_desc_t *app = esp_app_get_description();
     const esp_partition_t *run = esp_ota_get_running_partition(), *next = esp_ota_get_next_update_partition(NULL);
     char elf[17];       // first 8 bytes, as tools/remote.py reads them from the image
@@ -387,6 +388,14 @@ static esp_err_t info_get(httpd_req_t *req)
         if (INFO_SIZE - n > 3000 && uxTaskGetNumberOfTasks() < 60)
             vTaskList(out + n);
     }
+}
+
+static esp_err_t info_get(httpd_req_t *req)
+{
+    char *out = malloc(INFO_SIZE);
+    if (!out)
+        return send_text(req, "500 Internal Server Error", "no memory\n");
+    info_text(out);
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     esp_err_t r = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
     free(out);
@@ -480,12 +489,15 @@ static esp_err_t raw_post(httpd_req_t *req)
     return err ? send_text(req, "500 Internal Server Error", err) : send_text(req, "200 OK", "sent\n");
 }
 
-static esp_err_t ota_post(httpd_req_t *req)
+// crypt: the body is encrypted (remote_auth.h), NULL = the image as it is
+static esp_err_t ota_receive(httpd_req_t *req, remote_stream_t *crypt, bool *done_ok)
 {
     if (s_busy && s_busy())
         return send_text(req, "409 Conflict", "device busy, try again later\n");
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     size_t total = req->content_len;
+    if (crypt)
+        total = total > REMOTE_TAG_LEN ? total - REMOTE_TAG_LEN : 0;
     if (!part)
         return send_text(req, "500 Internal Server Error", "no OTA partition\n");
     if (total < 4096 || total > part->size)
@@ -506,6 +518,10 @@ static esp_err_t ota_post(httpd_req_t *req)
             err = "upload interrupted";
             break;
         }
+        if (crypt && remote_stream_update(crypt, buf, buf, n)) {
+            err = "decryption failed";
+            break;
+        }
         if (done == 0) {
             err = check_image(buf, n);
             if (!err && esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK)
@@ -523,6 +539,14 @@ static esp_err_t ota_post(httpd_req_t *req)
             last_pct = pct;
             ESP_LOGI(TAG, "OTA: %d%%", pct);
         }
+    }
+    if (crypt && !err) {
+        // nothing of the image counts before its tag has been checked
+        uint8_t tag[REMOTE_TAG_LEN];
+        if (recv_exact(req, buf, sizeof(tag)) < 0)
+            err = "upload interrupted";
+        else if (remote_stream_end(crypt, tag) || !remote_equal(tag, buf, sizeof(tag)))
+            err = "the image was changed on the way";
     }
     free(buf);
     if (!err) {
@@ -545,9 +569,28 @@ static esp_err_t ota_post(httpd_req_t *req)
     }
     ESP_LOGW(TAG, "OTA: %u bytes written to %s in %.1f s, rebooting", (unsigned)total, part->label,
              (esp_timer_get_time() - t0) / 1e6);
+    *done_ok = true;
     send_text(req, "200 OK", "OK, rebooting into the new firmware\n");
     restart_soon();
     return ESP_OK;
+}
+
+// No print job starts from here to the restart, which would cut it off
+static esp_err_t ota_run(httpd_req_t *req, remote_stream_t *crypt)
+{
+    if (atomic_load(&s_restarting))     // the hold stays: an update is waiting for its restart
+        return send_text(req, "409 Conflict", "restarting, try again later\n");
+    bool ok = false;
+    usb_printer_hold(true);
+    esp_err_t r = ota_receive(req, crypt, &ok);
+    if (!ok)
+        usb_printer_hold(false);
+    return r;
+}
+
+static esp_err_t ota_post(httpd_req_t *req)
+{
+    return ota_run(req, NULL);
 }
 
 static esp_err_t reboot_post(httpd_req_t *req)
@@ -699,6 +742,140 @@ esp_err_t debug_server_start(bool (*busy)(void))
             ESP_LOGE(TAG, "cannot register %s", uris[i].uri);
     ESP_LOGW(TAG, "debug server on port %d (log stream: port %d); anyone on this network can update the firmware",
              DEBUG_HTTP_PORT, DEBUG_LOG_PORT);
+    return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------
+// remote access with a password (REMOTE_PASSWORD): only /info, /log and /ota
+
+static remote_stream_t s_stream;        // the server has one task
+
+static esp_err_t challenge_get(httpd_req_t *req)
+{
+    uint8_t nonce[REMOTE_NONCE_LEN];
+    char hex[2 * REMOTE_NONCE_LEN + 1];
+    esp_fill_random(nonce, sizeof(nonce));
+    remote_auth_challenge(esp_timer_get_time(), nonce, hex);
+    return send_text(req, "200 OK", hex);
+}
+
+static bool let_in(httpd_req_t *req, const char *method, uint8_t id[REMOTE_ID_LEN])
+{
+    char n[2 * REMOTE_ID_LEN + 1] = "", mac[65] = "";
+    if (httpd_req_get_hdr_value_str(req, "X-Nonce", n, sizeof(n)) == ESP_OK &&
+        httpd_req_get_hdr_value_str(req, "X-Auth", mac, sizeof(mac)) == ESP_OK &&
+        remote_auth_check(esp_timer_get_time(), method, req->uri, req->content_len, n, mac, id))
+        return true;
+    ESP_LOGW(TAG, "remote access refused: %s %s", method, req->uri);
+    send_text(req, "401 Unauthorized", "wrong password\n");
+    return false;
+}
+
+static esp_err_t send_sealed(httpd_req_t *req, const uint8_t *p, size_t n)
+{
+    uint8_t out[256];
+    for (size_t k; n; p += k, n -= k) {
+        k = n < sizeof(out) ? n : sizeof(out);
+        if (remote_stream_update(&s_stream, p, out, k) || httpd_resp_send_chunk(req, (char *)out, (ssize_t)k) != ESP_OK)
+            return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+// an encrypted reply: body() sends it with send_sealed
+static esp_err_t sealed_reply(httpd_req_t *req, esp_err_t (*body)(httpd_req_t *))
+{
+    uint8_t id[REMOTE_ID_LEN], tag[REMOTE_TAG_LEN];
+    if (!let_in(req, "GET", id))
+        return ESP_FAIL;
+    httpd_resp_set_type(req, "application/octet-stream");
+    esp_err_t r = remote_stream_begin(&s_stream, true, "reply", req->uri, id) ? ESP_FAIL : body(req);
+    if (remote_stream_end(&s_stream, tag) || r != ESP_OK)
+        return ESP_FAIL;
+    r = httpd_resp_send_chunk(req, (char *)tag, sizeof(tag));
+    return r == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : r;
+}
+
+static esp_err_t info_body(httpd_req_t *req)
+{
+    char *out = malloc(INFO_SIZE);
+    if (!out)
+        return ESP_ERR_NO_MEM;
+    info_text(out);
+    esp_err_t r = send_sealed(req, (uint8_t *)out, strlen(out));
+    free(out);
+    return r;
+}
+
+static esp_err_t log_body(httpd_req_t *req)
+{
+    char buf[256];
+    uint64_t pos = 0, end = s_wpos;
+    esp_err_t r = ESP_OK;
+    while (s_ring && pos < end && r == ESP_OK) {
+        size_t n = ring_get(&pos, buf, end - pos < sizeof(buf) ? (size_t)(end - pos) : sizeof(buf), NULL);
+        if (!n)
+            break;
+        r = send_sealed(req, (uint8_t *)buf, n);
+    }
+    return r;
+}
+
+static esp_err_t remote_info_get(httpd_req_t *req)
+{
+    return sealed_reply(req, info_body);
+}
+
+static esp_err_t remote_log_get(httpd_req_t *req)
+{
+    return sealed_reply(req, log_body);
+}
+
+static esp_err_t remote_ota_post(httpd_req_t *req)
+{
+    uint8_t id[REMOTE_ID_LEN], tag[REMOTE_TAG_LEN];
+    if (!let_in(req, "POST", id))
+        return ESP_FAIL;            // closes the connection: the body is not read
+    if (remote_stream_begin(&s_stream, false, "request", req->uri, id)) {
+        remote_stream_end(&s_stream, tag);
+        send_text(req, "500 Internal Server Error", "no cipher\n");
+        return ESP_FAIL;
+    }
+    esp_err_t r = ota_run(req, &s_stream);
+    mbedtls_gcm_free(&s_stream.gcm);    // an upload that ended early
+    return r;
+}
+
+esp_err_t remote_server_start(const char *password, bool (*busy)(void))
+{
+    if (!remote_auth_init(password)) {
+        ESP_LOGE(TAG, "REMOTE_PASSWORD needs %d characters: no remote access", REMOTE_PASSWORD_MIN);
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_busy = busy;
+    atomic_store(&s_ota_state, ota_state_name(esp_ota_get_running_partition()));
+    size_t addr;
+    if (esp_core_dump_image_get(&addr, &s_dump_size) != ESP_OK)
+        s_dump_size = 0;
+    s_boot_id = esp_random();
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = DEBUG_HTTP_PORT;
+    cfg.ctrl_port = DEBUG_HTTP_PORT + 1;
+    cfg.stack_size = 6144;
+    cfg.max_open_sockets = 3;
+    cfg.lru_purge_enable = true;
+    cfg.recv_wait_timeout = 10;
+    httpd_handle_t h;
+    ESP_RETURN_ON_ERROR(httpd_start(&h, &cfg), TAG, "remote server");
+    const httpd_uri_t uris[] = {
+        {.uri = "/challenge", .method = HTTP_GET, .handler = challenge_get},
+        {.uri = "/info", .method = HTTP_GET, .handler = remote_info_get},
+        {.uri = "/log", .method = HTTP_GET, .handler = remote_log_get},
+        {.uri = "/ota", .method = HTTP_POST, .handler = remote_ota_post},
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++)
+        ESP_RETURN_ON_ERROR(httpd_register_uri_handler(h, &uris[i]), TAG, "%s", uris[i].uri);
+    ESP_LOGI(TAG, "remote access on port %d, with the password only", DEBUG_HTTP_PORT);
     return ESP_OK;
 }
 

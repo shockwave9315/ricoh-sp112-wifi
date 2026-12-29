@@ -9,6 +9,15 @@ menu "Printer server"
             components/printers/printers.c. A recognised printer (USB id or
             IEEE 1284 model name) uses its own driver.
 
+    config PSRAM_RESERVE_KB
+        int "PSRAM kept out of the scan buffer (KB)"
+        range 512 7168
+        default 512
+        help
+            The scan buffer takes the rest of the PSRAM at boot. Lasers spool
+            a page here before they print it: raise this for a printer
+            without a scanner (a dithered A4 page can take 2-3 MB).
+
     choice PRINTER_RESOLUTION
         prompt "Test page resolution"
         default PRINTER_RES_600

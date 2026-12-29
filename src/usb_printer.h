@@ -69,6 +69,18 @@ void usb_printer_cancel(int slot);
 esp_err_t usb_printer_soft_reset(int slot);
 // Printer class GET_PORT_STATUS: bit 5 paper empty, bit 4 selected, bit 3 no error.
 esp_err_t usb_printer_port_status(int slot, uint8_t *status);
+// Any control-IN request, for a printer's own status requests: up to 1024
+// bytes; the bytes received, < 0 = failed or refused. Not from the client task.
+int usb_printer_control_in(int slot, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf,
+                           size_t len);
+// No new print jobs or scans while held (a firmware update ends in a restart)
+void usb_printer_hold(bool hold);
+// A job is waiting for the printer, which has taken no data for a few seconds
+// (it is printing, or needs something).
+bool usb_printer_blocked(int slot);
+// The printer said (in its own way, not in the port status) that it needs the
+// user: a job it takes no data for is then not given up. Until the next job.
+void usb_printer_set_waiting(int slot, bool waiting);
 
 // --- scanner: the device's vendor-specific interface (interface 0 on the
 // MG2500), Canon's pixma protocol on its bulk endpoints. A scan holds the

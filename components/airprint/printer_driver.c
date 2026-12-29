@@ -4,14 +4,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-int printer_driver_paper_for(const printer_driver_t *d, int height_px, int dpi)
+bool printer_driver_fits(const printer_driver_t *d, int paper, int width_px, int height_px, int dpi)
+{
+    return (int64_t)width_px * 2540 / dpi <= d->papers[paper].width + PRINTER_PAPER_SLACK &&
+           (int64_t)height_px * 2540 / dpi <= d->papers[paper].height + PRINTER_PAPER_SLACK;
+}
+
+int printer_driver_paper_for(const printer_driver_t *d, int width_px, int height_px, int dpi)
 {
     // 1/100 mm; e.g. a Letter page (279.4 mm) is closer to Letter than to A4 (297 mm)
-    long h = (long)height_px * 2540 / dpi;
-    int best = 0;
-    for (int i = 1; i < d->npapers; i++)
-        if (labs(d->papers[i].height - h) < labs(d->papers[best].height - h))
+    long w = (long)((int64_t)width_px * 2540 / dpi), h = (long)((int64_t)height_px * 2540 / dpi), least = 0;
+    int best = -1;
+    for (int i = 0; i < d->npapers; i++) {
+        long off = labs(d->papers[i].width - w) + labs(d->papers[i].height - h);
+        if (printer_driver_fits(d, i, width_px, height_px, dpi) && (best < 0 || off < least)) {
             best = i;
+            least = off;
+        }
+    }
     return best;
 }
 

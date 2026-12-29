@@ -1,6 +1,7 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
   import { dismiss, ui } from '../lib/ui.svelte';
+  import { tr } from '../lib/i18n';
 </script>
 
 <div class="toasts" aria-live="polite">
@@ -16,7 +17,7 @@
           }}>{a.label}</button
         >
       {/each}
-      <button class="icon-btn" aria-label="Dismiss" onclick={() => dismiss(t.id)}><X size={16} /></button>
+      <button class="icon-btn" aria-label={tr('Dismiss')} onclick={() => dismiss(t.id)}><X size={16} /></button>
     </div>
   {/each}
 </div>

@@ -53,6 +53,9 @@ typedef struct {
     int width, height;          // 1/100 mm
 } printer_paper_t;
 
+// page_line / page_end: no memory for this page. Nothing of it was sent.
+#define PRINTER_PAGE_TOO_COMPLEX (-2)
+
 typedef struct printer_driver {
     const char *id;             // CONFIG_PRINTER_DRIVER value, e.g. "canon-mg2500"
     const char *make_model;     // IPP / mDNS / eSCL, "Canon MG2500 series"
@@ -95,9 +98,18 @@ typedef struct printer_driver {
     // --- optional: the button's test page (label: a line printed on it)
     int (*test_page)(const struct printer_driver *d, const printer_io_t *io, int dpi, const char *label);
 
+    // --- optional: for a printer that tells its status only when asked. Asks
+    // it with control-IN requests (ctrl_in returns the bytes received, < 0 =
+    // failed or refused) and writes what `status` needs into data ("" =
+    // nothing learned). The platform calls it now and then, not from the
+    // thread that serves a request: it may take seconds.
+    void (*query)(int (*ctrl_in)(void *ctx, uint8_t type, uint8_t request, uint16_t value, uint16_t index,
+                                 uint8_t *buf, size_t len),
+                  void *ctx, char *data, size_t n);
+
     // --- optional: the printer's own status from its back channel (the
-    // fields of the last status reply the USB layer reassembled) into IPP
-    // terms: reasons, message, ink levels.
+    // fields of the last status reply the USB layer reassembled) or from
+    // query (data) into IPP terms: reasons, message, ink levels.
     void (*status)(const char *state, const char *detail, const char *data, airprint_status_t *st);
 } printer_driver_t;
 
@@ -110,8 +122,11 @@ const printer_driver_t *printer_driver_match(uint16_t vid, uint16_t pid, const c
 // Every driver, NULL-terminated.
 extern const printer_driver_t *const printer_drivers[];
 
-// The paper of a page: the driver's paper closest in height.
-int printer_driver_paper_for(const printer_driver_t *d, int height_px, int dpi);
+// The paper of a page: the closest of those it fits on, -1 if there is none.
+int printer_driver_paper_for(const printer_driver_t *d, int width_px, int height_px, int dpi);
+// Does a page of this size fit on that paper (but for PRINTER_PAPER_SLACK)?
+#define PRINTER_PAPER_SLACK 600     // 1/100 mm: Letter's width on A4, about what no printer reaches at an edge
+bool printer_driver_fits(const printer_driver_t *d, int paper, int width_px, int height_px, int dpi);
 // The URF capability string (DNS-SD TXT and IPP), e.g.
 // "V1.4,CP1,W8,SRGB24,RS300-600,MT1,PQ3-4-5".
 void printer_driver_urf(const printer_driver_t *d, char *buf, size_t n);

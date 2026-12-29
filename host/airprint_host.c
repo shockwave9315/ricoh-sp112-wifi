@@ -36,12 +36,30 @@ typedef struct {
 } host_printer_t;
 
 static host_printer_t s_prn[AIRPRINT_MAX_PRINTERS];
+static const printer_driver_t *s_driver;
 static int s_job;
 
 static void get_status(void *ctx, airprint_status_t *st)
 {
     host_printer_t *hp = ctx;
     st->connected = true;
+    // PRINTER_DATA="CODE=101015;TONER=4;": printer 0's driver->status with this data
+    // PRINTER_DATA_FILE: the same from a file, which may change; "FINISHING;"
+    // (UNHEARD, LOST) in it: not done yet with the jobs it took
+    const char *data = getenv("PRINTER_DATA"), *name = getenv("PRINTER_DATA_FILE");
+    char text[96];
+    FILE *f = name ? fopen(name, "r") : NULL;
+    if (f) {
+        text[fread(text, 1, sizeof(text) - 1, f)] = 0;
+        fclose(f);
+        data = text;
+    }
+    if (data && hp->index == 0 && s_driver->status) {
+        s_driver->status(NULL, NULL, data, st);
+        st->jobs = strstr(data, "FINISHING;") ? PRINTER_JOBS_PRINTING : strstr(data, "UNHEARD;") ? PRINTER_JOBS_UNHEARD
+                   : strstr(data, "LOST;") ? PRINTER_JOBS_LOST : PRINTER_JOBS_DONE;
+        return;
+    }
     if (hp->unsupported) {
         st->unsupported = true;
         snprintf(st->device, sizeof(st->device), "%s", hp->unsupported);
@@ -91,6 +109,8 @@ static int job_sync(void *ctx, const char *what)
 static int job_close(void *ctx, bool ok)
 {
     host_printer_t *hp = ctx;
+    if (getenv("AIRPRINT_HOST_CLOSE_MS"))   // a printer slow to take the end of a job
+        usleep(atoi(getenv("AIRPRINT_HOST_CLOSE_MS")) * 1000);
     int r = fclose(hp->out);    // a buffered write that failed: the job did not all reach the "printer"
     hp->out = NULL;
     fprintf(stderr, "host: printer %d: job closed (%s%s)\n", hp->index, ok ? "ok" : "printer error",
@@ -106,7 +126,6 @@ static void identify(void *ctx)
 // --- emulated scanner: the driver's kind (a PIXMA, or an imageCLASS for canon-mf220)
 static fake_scanner_t s_scanner;
 static fake_iclass_t s_iclass;
-static const printer_driver_t *s_driver;
 
 static bool scan_available(void *ctx)
 {

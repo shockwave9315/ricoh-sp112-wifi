@@ -77,6 +77,8 @@ def main():
     if text != old:     # only touch the file when something changed (avoids rebuilds)
         with open(OUT_FILE, "w", encoding="utf-8") as f:
             f.write(text)
+    if 0 < len(values.get("REMOTE_PASSWORD", "")) < 20:
+        raise SystemExit("REMOTE_PASSWORD in .env is too short: at least 20 characters")
     if not values.get("WIFI_SSID"):
         print("Warning: WIFI_SSID is empty, set it in .env")
 

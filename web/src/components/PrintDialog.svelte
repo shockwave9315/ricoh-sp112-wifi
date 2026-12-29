@@ -21,6 +21,7 @@
   import { renderJob, sendJob, type PrintOptions } from '../lib/print';
   import { whiteCanvas, type Source } from '../lib/source';
   import { toast } from '../lib/ui.svelte';
+  import { count, tr } from '../lib/i18n';
 
   let { file, onclose }: { file: StoredFile; onclose: () => void } = $props();
 
@@ -61,8 +62,8 @@
     (e) => (loadError = (e as Error).message),
   );
 
-  const count = $derived(src?.pages.length ?? file.pages ?? 1);
-  const selected = $derived(parseRanges(range, count));
+  const total = $derived(src?.pages.length ?? file.pages ?? 1);
+  const selected = $derived(parseRanges(range, total));
   // the printer: the one chosen last (or on the Printer page), else a ready one
   const p = $derived(currentPrinter());
   const choices = $derived(printablePrinters());
@@ -83,11 +84,11 @@
   const color = $derived(p?.color ?? true);
   const gray = $derived(wantGray || !color); // a black-only printer gets gray pages
   const blocker = $derived.by(() => {
-    if (!device.online) return 'The printer box is not reachable.';
-    if (!p?.connected) return 'No printer is connected to the printer box.';
-    if (!p.supported) return `${p.device || 'This printer'} is not supported.`;
-    if (p.state === 'processing') return 'The printer is busy with another job.';
-    if (p.path === scannerPrinter()?.path && device.scan?.state === 'scanning') return 'The printer is scanning.';
+    if (!device.online) return tr('The printer box is not reachable.');
+    if (!p?.connected) return tr('No printer is connected to the printer box.');
+    if (!p.supported) return tr('{0} is not supported.', p.device || tr('This printer'));
+    if (p.state === 'processing') return tr('The printer is busy with another job.');
+    if (p.path === scannerPrinter()?.path && device.scan?.state === 'scanning') return tr('The printer is scanning.');
     return '';
   });
 
@@ -100,7 +101,7 @@
   });
 
   $effect(() => {
-    if (pageIdx >= count) pageIdx = Math.max(0, count - 1);
+    if (pageIdx >= total) pageIdx = Math.max(0, total - 1);
   });
 
   // preview of the sheet
@@ -145,13 +146,13 @@
         o,
         (done, total) => {
           frac = done / total;
-          detail = `Preparing page ${Math.min(total, Math.floor(done) + 1)} of ${total}`;
+          detail = tr('Preparing page {0} of {1}', Math.min(total, Math.floor(done) + 1), total);
         },
         signal,
       );
       phase = 'send';
       frac = 0;
-      detail = 'Sending to the printer';
+      detail = tr('Sending to the printer');
       await sendJob(
         doc,
         name,
@@ -160,18 +161,18 @@
           frac = f;
           if (f >= 1) {
             phase = 'finish';
-            detail = 'Finishing the last page';
+            detail = tr('Finishing the last page');
           }
         },
         signal,
       );
-      toast(`Printed ${sheets} page${sheets === 1 ? '' : 's'} of ${name}`, 'ok');
+      toast(tr('Printed {0} of {1}', count(sheets, 'page'), name), 'ok');
       if (!closed) onclose();
     } catch (e) {
       if ((e as Error).name === 'AbortError') {
-        toast('Print canceled');
+        toast(tr('Print canceled'));
       } else {
-        toast(`Print failed: ${(e as Error).message}`, 'error', [], 9000);
+        toast(tr('Print failed: {0}', (e as Error).message), 'error', [], 9000);
       }
       phase = 'setup';
     } finally {
@@ -197,7 +198,7 @@
   });
 </script>
 
-<Modal title="Print {file.name}" onclose={close} wide>
+<Modal title={tr('Print {0}', file.name)} onclose={close} wide>
   <div class="layout">
     <div class="left">
       <div class="preview" bind:this={previewEl} style:aspect-ratio={`${sheet.w} / ${sheet.h}`}>
@@ -205,14 +206,14 @@
         {#if !src && !loadError}<div class="loading"><LoaderCircle class="spin" /></div>{/if}
         {#if loadError}<div class="loading err">{loadError}</div>{/if}
       </div>
-      {#if count > 1}
+      {#if total > 1}
         <div class="pager row">
-          <button class="icon-btn" onclick={() => pageIdx--} disabled={pageIdx === 0} aria-label="Previous page"><ChevronLeft /></button>
-          <span class="small muted">Page {pageIdx + 1} of {count}</span>
-          <button class="icon-btn" onclick={() => pageIdx++} disabled={pageIdx >= count - 1} aria-label="Next page"><ChevronRight /></button>
+          <button class="icon-btn" onclick={() => pageIdx--} disabled={pageIdx === 0} aria-label={tr('Previous page')}><ChevronLeft /></button>
+          <span class="small muted">{tr('Page {0} of {1}', pageIdx + 1, total)}</span>
+          <button class="icon-btn" onclick={() => pageIdx++} disabled={pageIdx >= total - 1} aria-label={tr('Next page')}><ChevronRight /></button>
         </div>
       {/if}
-      <p class="small muted center">The dashed line shows what the printer can reach.</p>
+      <p class="small muted center">{tr('The dashed line shows what the printer can reach.')}</p>
     </div>
 
     <div class="opts">
@@ -222,18 +223,18 @@
           <div class="bar"><div style:width={`${Math.max(2, frac * 100)}%`}></div></div>
           <p class="small muted">
             {#if phase === 'render'}
-              Pages are prepared here in the browser, then sent.
+              {tr('Pages are prepared here in the browser, then sent.')}
             {:else}
-              The printer prints while it receives. You can close this window; progress shows on the Printer page.
+              {tr('The printer prints while it receives. You can close this window; progress shows on the Printer page.')}
             {/if}
           </p>
-          <button class="btn danger" onclick={() => abort?.abort()}>Cancel</button>
+          <button class="btn danger" onclick={() => abort?.abort()}>{tr('Cancel')}</button>
         </div>
       {/if}
       <fieldset disabled={phase !== 'setup'}>
         {#if choices.length > 1}
           <div class="field">
-            <span class="label">Printer</span>
+            <span class="label">{tr('Printer')}</span>
             <div class="seg">
               {#each choices as c (c.id)}
                 <button class:on={p?.id === c.id} onclick={() => selectPrinter(c.path)}>{c.name || c.model}</button>
@@ -242,22 +243,22 @@
           </div>
         {/if}
         <div class="field">
-          <span class="label">Copies</span>
+          <span class="label">{tr('Copies')}</span>
           <div class="stepper">
-            <button class="icon-btn" onclick={() => (copies = Math.max(1, copies - 1))} aria-label="Fewer"><Minus size={16} /></button>
-            <input class="input" type="number" min="1" max="99" bind:value={copies} aria-label="Copies" />
-            <button class="icon-btn" onclick={() => (copies = Math.min(99, copies + 1))} aria-label="More"><Plus size={16} /></button>
+            <button class="icon-btn" onclick={() => (copies = Math.max(1, copies - 1))} aria-label={tr('Fewer')}><Minus size={16} /></button>
+            <input class="input" type="number" min="1" max="99" bind:value={copies} aria-label={tr('Copies')} />
+            <button class="icon-btn" onclick={() => (copies = Math.min(99, copies + 1))} aria-label={tr('More')}><Plus size={16} /></button>
           </div>
         </div>
-        {#if count > 1}
+        {#if total > 1}
           <div class="field">
-            <span class="label">Pages</span>
-            <input class="input" placeholder="All {count} pages, or e.g. 1-3, 5" bind:value={range} />
-            {#if !selected}<span class="err small">Pages 1 to {count}, e.g. "1-3, 5"</span>{/if}
+            <span class="label">{tr('Pages')}</span>
+            <input class="input" placeholder={tr('All {0} pages, or e.g. 1-3, 5', total)} bind:value={range} />
+            {#if !selected}<span class="err small">{tr('Pages 1 to {0}, e.g. "1-3, 5"', total)}</span>{/if}
           </div>
         {/if}
         <div class="field">
-          <span class="label">Paper</span>
+          <span class="label">{tr('Paper')}</span>
           <div class="seg">
             {#each papers as s (s.name)}
               <button class:on={sheet.name === s.name} onclick={() => (paperName = s.name.toLowerCase())}>{s.name}</button>
@@ -265,39 +266,39 @@
           </div>
         </div>
         <div class="field">
-          <span class="label">Size</span>
+          <span class="label">{tr('Size')}</span>
           <div class="seg">
-            <button class:on={fit === 'fit'} onclick={() => (fit = 'fit')}>Fit to page</button>
-            <button class:on={fit === 'fill'} onclick={() => (fit = 'fill')}>Fill page</button>
-            <button class:on={fit === 'actual'} onclick={() => (fit = 'actual')}>Actual size</button>
+            <button class:on={fit === 'fit'} onclick={() => (fit = 'fit')}>{tr('Fit to page')}</button>
+            <button class:on={fit === 'fill'} onclick={() => (fit = 'fill')}>{tr('Fill page')}</button>
+            <button class:on={fit === 'actual'} onclick={() => (fit = 'actual')}>{tr('Actual size')}</button>
           </div>
         </div>
         <div class="field">
-          <span class="label">Orientation</span>
+          <span class="label">{tr('Orientation')}</span>
           <div class="seg">
-            <button class:on={orientation === 'auto'} onclick={() => (orientation = 'auto')}>Auto</button>
-            <button class:on={orientation === 'portrait'} onclick={() => (orientation = 'portrait')}>Portrait</button>
-            <button class:on={orientation === 'landscape'} onclick={() => (orientation = 'landscape')}>Landscape</button>
+            <button class:on={orientation === 'auto'} onclick={() => (orientation = 'auto')}>{tr('Auto')}</button>
+            <button class:on={orientation === 'portrait'} onclick={() => (orientation = 'portrait')}>{tr('Portrait')}</button>
+            <button class:on={orientation === 'landscape'} onclick={() => (orientation = 'landscape')}>{tr('Landscape')}</button>
           </div>
         </div>
         {#if color}
           <div class="field">
-            <span class="label">Color</span>
+            <span class="label">{tr('Color')}</span>
             <div class="seg">
-              <button class:on={!gray} onclick={() => (wantGray = false)}>Color</button>
-              <button class:on={gray} onclick={() => (wantGray = true)}>Black &amp; white</button>
+              <button class:on={!gray} onclick={() => (wantGray = false)}>{tr('Color')}</button>
+              <button class:on={gray} onclick={() => (wantGray = true)}>{tr('Black & white')}</button>
             </div>
           </div>
         {/if}
         {#if resolutions.length > 1}
           <div class="field">
-            <span class="label">Quality</span>
+            <span class="label">{tr('Quality')}</span>
             <div class="seg">
               {#each resolutions as r, i (r)}
-                <button class:on={dpi === r} onclick={() => (wantDpi = r)}>{i ? 'Fast' : 'Standard'} · {r} dpi</button>
+                <button class:on={dpi === r} onclick={() => (wantDpi = r)}>{i ? tr('Fast') : tr('Standard')} · {r} dpi</button>
               {/each}
             </div>
-            <span class="small muted">{resolutions[resolutions.length - 1]} dpi sends less data: quicker for photos.</span>
+            <span class="small muted">{tr('{0} dpi sends less data: quicker for photos.', resolutions[resolutions.length - 1])}</span>
           </div>
         {/if}
       </fieldset>
@@ -309,12 +310,12 @@
       {#if blocker}
         <span class="err">{blocker}</span>
       {:else}
-        <span class="muted">{p?.name}{p?.color === false ? ' · black and white' : ''}{inkSummary(p) ? ` · ${inkSummary(p)}` : ''}</span>
+        <span class="muted">{p?.name}{p?.color === false ? ` · ${tr('black and white')}` : ''}{inkSummary(p) ? ` · ${inkSummary(p)}` : ''}</span>
       {/if}
     </div>
-    <button class="btn" onclick={close}>{phase === 'setup' ? 'Cancel' : 'Hide'}</button>
+    <button class="btn" onclick={close}>{phase === 'setup' ? tr('Cancel') : tr('Hide')}</button>
     <button class="btn primary" onclick={print} disabled={!src || !selected?.length || !!blocker || phase !== 'setup'}>
-      <Printer size={17} /> Print {selected && selected.length * copies > 1 ? `${selected.length * copies} pages` : ''}
+      <Printer size={17} /> {tr('Print {0}', selected && selected.length * copies > 1 ? count(selected.length * copies, 'page') : '')}
     </button>
   {/snippet}
 </Modal>

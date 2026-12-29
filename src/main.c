@@ -252,6 +252,7 @@ static void button_task(void *arg)
 }
 
 static volatile bool s_debug_server_up;
+static bool s_remote;       // remote access: MODE=debug, or with REMOTE_PASSWORD
 
 static bool device_busy(void)
 {
@@ -263,11 +264,15 @@ static bool device_busy(void)
     return false;
 }
 
-// a freshly updated firmware is kept once the WiFi (and in debug mode the
-// debug server, the way to fix things) has worked for a while
+static volatile bool s_airprint_up;
+
+// A freshly updated firmware is kept once the WiFi, the print server and the
+// remote access have worked for a while. Only an update over WiFi waits for
+// this, so one without remote access would be the last one: it goes back (to
+// turn remote access off, flash over the cable). A printer need not be there.
 static bool healthy(void)
 {
-    return wifi_connected() && (strcmp(MODE, "debug") != 0 || s_debug_server_up);
+    return wifi_connected() && s_airprint_up && s_debug_server_up;
 }
 
 static void ota_confirm_task(void *arg)
@@ -290,7 +295,8 @@ void main_unused(void)
 void app_main(void)
 {
     bool debug = strcmp(MODE, "debug") == 0;
-    if (debug)
+    s_remote = debug || REMOTE_PASSWORD[0];
+    if (s_remote)
         debug_log_start(64 * 1024);
     ESP_ERROR_CHECK(status_led_init());
     status_led_set(LED_NO_WIFI);
@@ -302,10 +308,13 @@ void app_main(void)
     xTaskCreate(ota_confirm_task, "ota_confirm", 3072, NULL, 2, NULL);
     // AirPrint; the printer keeps working locally if WiFi isn't configured
     if (wifi_start(HOSTNAME) == ESP_OK) {
-        if (airprint_esp_start(HOSTNAME, on_airprint_job) != ESP_OK)
+        s_airprint_up = airprint_esp_start(HOSTNAME, on_airprint_job) == ESP_OK;
+        if (!s_airprint_up)
             ESP_LOGE(TAG, "AirPrint failed to start");
         if (debug)
             s_debug_server_up = debug_server_start(device_busy) == ESP_OK;
+        else if (s_remote)
+            s_debug_server_up = remote_server_start(REMOTE_PASSWORD, device_busy) == ESP_OK;
     }
 }
 #endif

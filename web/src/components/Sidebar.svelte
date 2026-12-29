@@ -10,50 +10,51 @@
   import { files } from '../lib/files.svelte';
   import { work } from '../lib/process.svelte';
   import { scanProgress } from '../lib/scan.svelte';
+  import { count, tr } from '../lib/i18n';
 
   let { current, home }: { current: string; home: boolean } = $props();
 
   const shown = $derived(visiblePrinters());
   const printerLine = $derived.by(() => {
-    if (!device.loaded) return 'Connecting…';
+    if (!device.loaded) return tr('Connecting…');
     return summaryLine(device.printers, device.scan?.state === 'scanning');
   });
 
   const scanLine = $derived.by(() => {
     const s = device.scan;
-    if (!device.loaded) return 'Connecting…';
-    if (!s || !scanAvailable()) return 'No scanner';
-    if (s.state === 'scanning') return s.lines ? `Scanning · ${Math.round(scanProgress(s) * 100)}%` : 'Warming up…';
-    return 'Ready';
+    if (!device.loaded) return tr('Connecting…');
+    if (!s || !scanAvailable()) return tr('No scanner');
+    if (s.state === 'scanning') return s.lines ? tr('Scanning · {0}%', Math.round(scanProgress(s) * 100)) : tr('Warming up…');
+    return tr('Ready|scanner');
   });
 
   const items = $derived([
     {
       id: 'printer',
-      label: shown.length > 1 ? 'Printers' : 'Printer',
+      label: shown.length > 1 ? tr('Printers') : tr('Printer'),
       icon: Printer,
       line: printerLine,
-      desc: 'Status, ink and print jobs',
+      desc: tr('Status, ink and print jobs'),
     },
-    { id: 'scanner', label: 'Scanner', icon: ScanLine, line: scanLine, desc: 'Scan documents and photos' },
+    { id: 'scanner', label: tr('Scanner'), icon: ScanLine, line: scanLine, desc: tr('Scan documents and photos') },
     {
       id: 'files',
-      label: 'Files',
+      label: tr('Files'),
       icon: FolderOpen,
-      line: files.loaded ? `${files.list.length} file${files.list.length === 1 ? '' : 's'}` : '…',
-      desc: 'Scans and uploads: print or download',
+      line: files.loaded ? count(files.list.length, 'file') : '…',
+      desc: tr('Scans and uploads: print or download'),
     },
     {
       id: 'process',
-      label: 'Process',
+      label: tr('Process'),
       icon: Layers,
-      line: work.items.length ? `${work.items.length} page${work.items.length === 1 ? '' : 's'}` : 'Empty',
-      desc: 'Rotate, crop, ID card copies, PDF',
+      line: work.items.length ? count(work.items.length, 'page') : tr('Empty'),
+      desc: tr('Rotate, crop, ID card copies, PDF'),
     },
     ...(device.dav ? [{
-      id: 'settings', label: 'Settings', icon: Settings, desc: 'WebDAV uploads',
-      line: device.dav.busy ? 'Uploading…' : device.dav.last && (device.dav.last < 200 || device.dav.last >= 300)
-        ? 'WebDAV upload failed' : device.dav.auto ? 'Auto upload on' : 'WebDAV',
+      id: 'settings', label: tr('Settings'), icon: Settings, desc: tr('WebDAV uploads'),
+      line: device.dav.busy ? tr('Uploading…') : device.dav.last && (device.dav.last < 200 || device.dav.last >= 300)
+        ? tr('WebDAV upload failed') : device.dav.auto ? tr('Auto upload on') : 'WebDAV',
     }] : []),
   ]);
 
@@ -71,17 +72,17 @@
     <div class="logo"><Printer size={22} /></div>
     <div class="grow">
       {#if shown.length > 1}
-        <div class="name ellipsis">Printers</div>
+        <div class="name ellipsis">{tr('Printers')}</div>
         <div class="model ellipsis">{shown.map((p) => p.model || p.device).join(' · ')}</div>
       {:else}
-        <div class="name ellipsis">{shown[0]?.name || 'Printer'}</div>
+        <div class="name ellipsis">{shown[0]?.name || tr('Printer')}</div>
         <div class="model ellipsis">{shown[0]?.model || ''}</div>
       {/if}
     </div>
   </div>
 
   {#if home}
-    <p class="hello">What would you like to do?</p>
+    <p class="hello">{tr('What would you like to do?')}</p>
   {/if}
 
   <ul>
@@ -104,7 +105,7 @@
   <div class="foot">
     <span class="pill {tone}">
       <span class="dot"></span>
-      {device.online ? (tone === 'busy' ? 'Working' : tone === 'warn' ? 'No printer' : 'Online') : 'Reconnecting…'}
+      {device.online ? (tone === 'busy' ? tr('Working') : tone === 'warn' ? tr('No printer') : tr('Online')) : tr('Reconnecting…')}
     </span>
   </div>
 </nav>

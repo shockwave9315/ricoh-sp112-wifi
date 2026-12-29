@@ -27,6 +27,7 @@ typedef struct {
     const printer_driver_t *d;
     printer_io_t io;
     void *job;
+    int paper, dpi;     // the job's: the first page's
     int pages;
     bool failed;        // a callback stopped the decoding
 } filter_t;
@@ -91,8 +92,19 @@ static int on_page_begin(void *user, const raster_page_t *pg)
                 f->d->resolutions[f->d->nresolutions - 1]);
         return f->failed = true;
     }
-    int paper = printer_driver_paper_for(f->d, pg->height, pg->dpi);
-    if (!f->job && !(f->job = f->d->job_begin(f->d, &f->io, pg->dpi, paper, PRINTER_SIDES_ONE))) {
+    if (!f->job) {
+        f->paper = printer_driver_paper_for(f->d, pg->width, pg->height, pg->dpi);
+        f->dpi = pg->dpi;
+    }
+    if (f->paper < 0 || !printer_driver_fits(f->d, f->paper, pg->width, pg->height, pg->dpi)) {
+        fprintf(stderr, "ERROR: page %d is larger than the job's paper\n", pg->page);
+        return f->failed = true;
+    }
+    if (pg->dpi != f->dpi) {
+        fprintf(stderr, "ERROR: page %d: the resolution changed within the job\n", pg->page);
+        return f->failed = true;
+    }
+    if (!f->job && !(f->job = f->d->job_begin(f->d, &f->io, pg->dpi, f->paper, PRINTER_SIDES_ONE))) {
         fprintf(stderr, "ERROR: out of memory\n");
         return f->failed = true;
     }
@@ -181,9 +193,11 @@ int main(int argc, char **argv)
                                                          : raster_decode(read_in, &in, &cb, &f);
     if (r < 0)
         fprintf(stderr, "ERROR: raster: %s\n", raster_strerror(r));
-    int err = f.job ? f.d->job_end(f.job) : 0;
+    // a page cut short is dropped, if the driver holds whole pages
+    bool bad = r < 0 || f.failed;
+    int err = !f.job ? 0 : bad && f.d->job_abort ? f.d->job_abort(f.job) : f.d->job_end(f.job);
     if (err)
         fprintf(stderr, "ERROR: cannot write to the printer\n");
     fprintf(stderr, "INFO: %d page(s) for the %s\n", f.pages, f.d->id);
-    return r < 0 || f.failed || err ? 1 : 0;
+    return bad || err ? 1 : 0;
 }

@@ -12,15 +12,24 @@
   tools/remote.py panic                crash the board on purpose (tests the crash tools)
   tools/remote.py level <tag|*> <none|error|warn|info>
 
+  tools/remote.py password             put a new random REMOTE_PASSWORD into .env, if it has none
+
+A board with MODE=normal and a REMOTE_PASSWORD answers info, log and upload
+only, encrypted (src/remote_auth.h). Needs the Python package cryptography,
+which PlatformIO's own Python has.
+
 The board is <HOSTNAME>.local (HOSTNAME from .env), or --host.
 Also as PlatformIO targets: pio run -t ota, pio run -t logs.
 """
 import argparse
 import glob
+import hashlib
+import hmac
 import http.client
 import shutil
 import os
 import re
+import secrets
 import socket
 import struct
 import subprocess
@@ -73,8 +82,61 @@ def request(ip, method, path, body=None, timeout=15):
     return r.status, r.read()
 
 
+def password():
+    """REMOTE_PASSWORD, when the board uses it (not in debug mode)."""
+    return "" if config_value("MODE") == "debug" else config_value("REMOTE_PASSWORD") or ""
+
+
+class Sealed:
+    """One request with the password: src/remote_auth.h."""
+
+    def __init__(self, ip, method, path, body_size):
+        try:
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        except ImportError:
+            sys.exit("the Python package cryptography is missing: use PlatformIO's Python (pio run -t ota / -t logs)")
+        self._gcm = lambda key, tag=None: Cipher(algorithms.AES(key), modes.GCM(bytes(12), tag))
+        self._key = hashlib.sha256(password().encode()).digest()
+        self._path = path
+        status, nonce = request(ip, "GET", "/challenge")
+        self._nonce = nonce.decode(errors="replace").strip()
+        if status != 200 or not re.fullmatch(r"[0-9a-f]{32}", self._nonce):
+            sys.exit("the board has no remote access with a password")
+        self._nonce += secrets.token_hex(16)    # our half: the key is new whatever the board says
+        self.headers = {"X-Nonce": self._nonce, "X-Auth": self._mac(
+            "auth\n%s\n%s\n%d" % (method, path, body_size)).hex()}
+
+    def _mac(self, text):
+        return hmac.new(self._key, ("remote2\n%s\n%s" % (text, self._nonce)).encode(), hashlib.sha256).digest()
+
+    def seal(self, data):
+        e = self._gcm(self._mac("request " + self._path)).encryptor()
+        return e.update(data) + e.finalize() + e.tag
+
+    def open(self, data):
+        d = self._gcm(self._mac("reply " + self._path), data[-16:]).decryptor()
+        try:
+            return d.update(data[:-16]) + d.finalize()
+        except Exception:
+            raise OSError("the reply is damaged or not from the board")
+
+
+def get(ip, path):
+    """GET, with the password if the board has one."""
+    if not password():
+        return request(ip, "GET", path)
+    s = Sealed(ip, "GET", path, 0)
+    c = http.client.HTTPConnection(ip, HTTP_PORT, timeout=15)
+    c.request("GET", path, headers=s.headers)
+    r = c.getresponse()
+    body = r.read()
+    if r.status == 401:
+        sys.exit("the board refuses the REMOTE_PASSWORD of .env")
+    return r.status, s.open(body) if r.status == 200 else body
+
+
 def info_dict(ip):
-    status, body = request(ip, "GET", "/info")
+    status, body = get(ip, "/info")
     text = body.decode(errors="replace")
     return {m.group(1): m.group(2) for m in re.finditer(r"^(\w+)\s+(\S+)", text, re.M)}, text
 
@@ -96,7 +158,10 @@ def cmd_info(ip, a):
 
 def cmd_log(ip, a):
     if not a.follow:
-        sys.stdout.write(request(ip, "GET", "/log")[1].decode(errors="replace"))
+        sys.stdout.write(get(ip, "/log")[1].decode(errors="replace"))
+        return
+    if password():
+        follow_sealed(ip)
         return
     s = socket.create_connection((ip, LOG_PORT), timeout=10)
     s.settimeout(None)
@@ -108,6 +173,25 @@ def cmd_log(ip, a):
                 return
             sys.stdout.write(data.decode(errors="replace"))
             sys.stdout.flush()
+    except KeyboardInterrupt:
+        pass
+
+
+def follow_sealed(ip):
+    """No live stream with a password: the log every 2 s, only what is new."""
+    seen = b""
+    try:
+        while True:
+            try:
+                log = get(ip, "/log")[1]
+            except OSError:
+                time.sleep(2)
+                continue
+            k = log.rfind(seen[-300:]) if seen else -1
+            sys.stdout.write((log[k + len(seen[-300:]):] if k >= 0 else log).decode(errors="replace"))
+            sys.stdout.flush()
+            seen = log
+            time.sleep(2)
     except KeyboardInterrupt:
         pass
 
@@ -144,11 +228,17 @@ def cmd_upload(ip, a):
     if before.get("elf_sha256") == new_sha:
         print("note: the board already runs this build")
     data = open(path, "rb").read()
+    headers = {}
+    if password():
+        s = Sealed(ip, "POST", "/ota", len(data) + 16)
+        data, headers = s.seal(data), s.headers
 
     c = http.client.HTTPConnection(ip, HTTP_PORT, timeout=60)
     c.putrequest("POST", "/ota")
     c.putheader("Content-Length", str(len(data)))
     c.putheader("Content-Type", "application/octet-stream")
+    for k, v in headers.items():
+        c.putheader(k, v)
     c.endheaders()
     t0 = time.time()
     for off in range(0, len(data), 16384):
@@ -174,6 +264,17 @@ def cmd_upload(ip, a):
         sys.exit("the new firmware did not confirm itself (state %s): the board goes back to the previous one"
                  % (d or {}).get("ota_state"))
     print("done: firmware %s confirmed" % new_sha)
+
+
+def cmd_password(ip, a):
+    if config_value("REMOTE_PASSWORD"):
+        sys.exit(".env has a REMOTE_PASSWORD already: nothing changed")
+    path = os.path.join(ROOT, ".env")
+    old = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    keep = re.sub(r"(?m)^\s*REMOTE_PASSWORD\s*=[^\n]*\n?", "", old)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(keep + ("" if not keep or keep.endswith("\n") else "\n") + "REMOTE_PASSWORD=%s\n" % secrets.token_urlsafe(32))
+    print("a new REMOTE_PASSWORD is in .env (not shown). Flash the board over USB once to use it.")
 
 
 def cmd_reboot(ip, a):
@@ -391,18 +492,21 @@ def main():
     p.add_argument("--file", help="a saved core dump instead of the board's")
     p.add_argument("--table", help="the symbol table (or a firmware.bin with one) instead of the board's")
     sub.add_parser("panic")
+    sub.add_parser("password")
     p = sub.add_parser("level")
     p.add_argument("tag")
     p.add_argument("level")
     a = ap.parse_args()
 
     host = a.host or os.environ.get("REMOTE_HOST") or "%s.local" % (config_value("HOSTNAME") or "canon-mg2500")
-    offline = a.cmd == "crash" and a.file and (a.table or a.elf)
+    offline = a.cmd == "password" or a.cmd == "crash" and a.file and (a.table or a.elf)
+    if password() and a.cmd in ("reboot", "crash", "panic", "level") and not offline:
+        sys.exit("only info, log and upload work with a password; this one needs MODE=debug")
     ip = None if offline else resolve(host)
     try:
         globals()["cmd_" + a.cmd](ip, a)
     except (OSError, http.client.HTTPException) as e:
-        sys.exit("%s (%s): %s -- is the board running MODE=debug?" % (host, ip, e))
+        sys.exit("%s (%s): %s -- is the board running MODE=debug, or with a REMOTE_PASSWORD?" % (host, ip, e))
 
 
 if __name__ == "__main__":

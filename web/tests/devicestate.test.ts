@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CANON_MARGINS,
   canScan,
+  jobLabel,
   parseState,
   pickPrinter,
   printable,
@@ -140,4 +141,36 @@ test('missing fields get the MG2500 defaults', () => {
   assert.deepEqual(st.printers[0].margins, CANON_MARGINS);
   assert.deepEqual(st.printers[0].resolutions, [300, 600]);
   assert.equal(st.scan, null);
+});
+
+test('jobLabel: a completed job is done once the printer is', () => {
+  const job = { id: 1, name: 'x', user: '', state: 'completed' as const, reason: '', pages: 1, bytes: 1, time: 0 };
+  const at = (reasons: string[]) => parseState({ printers: [{ ...canon, reasons }] }).printers[0];
+  assert.deepEqual(jobLabel(at([]), job), ['Done', 'ok']);
+  assert.deepEqual(jobLabel(at(['media-empty-error']), job), ['Done', 'ok']); // an old job, not this one
+  assert.deepEqual(jobLabel(at([]), { ...job, printing: true }), ['Printing', 'busy']);
+  assert.deepEqual(jobLabel(at(['media-empty-error']), { ...job, printing: true }), ['Waiting for paper', 'warn']);
+  assert.deepEqual(jobLabel(at(['media-needed-warning']), { ...job, printing: true }), ['Waiting for paper', 'warn']);
+  assert.deepEqual(jobLabel(at([]), { ...job, printing: true, unconfirmed: true }), ['Sent, not confirmed', 'warn']);
+  assert.deepEqual(jobLabel(at([]), { ...job, unconfirmed: true }), ['Sent, not confirmed', 'warn']);
+  assert.deepEqual(jobLabel(at(['cover-open-error']), { ...job, printing: true }), ['Waiting for the printer', 'warn']);
+  assert.deepEqual(jobLabel(at(['marker-supply-low-warning']), { ...job, printing: true }), ['Printing', 'busy']);
+});
+
+test('the job and the navigation say the same', () => {
+  const job = { id: 1, name: 'x', user: '', state: 'completed' as const, reason: '', pages: 1, bytes: 1, time: 0, printing: true };
+  const at = (more: object, j: object) => {
+    const p = parseState({ printers: [{ ...canon, supplies: [], reasons: [], message: '', ...more, jobs: [{ ...job, ...j }] }] } as never).printers[0];
+    return [jobLabel(p, p.jobs[0])[0], statusLine(p, false)];
+  };
+  const sending = { state: 'processing', printing: undefined };
+  const noPaper = { reasons: ['media-empty-error'], message: 'Out of paper or not fed' };
+  const turn = { reasons: ['media-needed-warning'], message: 'Turn the paper over' };
+  assert.deepEqual(at({ ...noPaper, active: 1 }, sending), ['Waiting for paper', 'Out of paper or not fed']);
+  assert.deepEqual(at({ active: 1 }, sending), ['Printing', 'Printing · page 2']);
+  assert.deepEqual(at(noPaper, {}), ['Waiting for paper', 'Out of paper or not fed']);
+  assert.deepEqual(at(turn, {}), ['Waiting for paper', 'Turn the paper over']);
+  assert.deepEqual(at({}, {}), ['Printing', 'Printing']);
+  assert.deepEqual(at({}, { unconfirmed: true }), ['Sent, not confirmed', 'Sent, not confirmed']);
+  assert.deepEqual(at({}, { printing: undefined, unconfirmed: true }), ['Sent, not confirmed', 'Ready']); // the printer is back
 });

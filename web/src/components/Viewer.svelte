@@ -11,6 +11,7 @@
   import { addFilesToWork } from '../lib/process.svelte';
   import { renderPage } from '../lib/source';
   import { go, openPrint, toast } from '../lib/ui.svelte';
+  import { count, tr } from '../lib/i18n';
 
   let { file, onclose }: { file: StoredFile; onclose: () => void } = $props();
 
@@ -55,11 +56,11 @@
 
   async function toWork() {
     const n = await addFilesToWork([file]);
-    toast(`${n} page${n === 1 ? '' : 's'} added to Process`, 'ok', [{ label: 'Open', run: () => go('process') }]);
+    toast(tr('{0} added to Process', count(n, 'page')), 'ok', [{ label: tr('Open'), run: () => go('process') }]);
   }
 
   async function del() {
-    if (!confirm(`Delete "${file.name}" from this browser?`)) return;
+    if (!confirm(tr('Delete "{0}" from this browser?', file.name))) return;
     await removeFile(file.id);
     onclose();
   }
@@ -79,11 +80,11 @@
     <span class="grow small muted">
       {formatSize(file.size)}{file.dpi ? ` · ${file.dpi} dpi` : ''}{file.width && !isPdf ? ` · ${file.width} × ${file.height} px` : ''}
     </span>
-    <button class="btn ghost danger" onclick={del} aria-label="Delete"><Trash2 size={17} /></button>
-    <button class="btn" onclick={toWork}><Layers size={17} /> Process</button>
+    <button class="btn ghost danger" onclick={del} aria-label={tr('Delete')}><Trash2 size={17} /></button>
+    <button class="btn" onclick={toWork}><Layers size={17} /> {tr('Process')}</button>
     <DavButton files={[file]} />
-    <button class="btn" onclick={() => download(file.blob, file.name)}><Download size={17} /> Download</button>
-    <button class="btn primary" onclick={print}><Printer size={17} /> Print</button>
+    <button class="btn" onclick={() => download(file.blob, file.name)}><Download size={17} /> {tr('Download')}</button>
+    <button class="btn primary" onclick={print}><Printer size={17} /> {tr('Print')}</button>
   {/snippet}
 </Modal>
 

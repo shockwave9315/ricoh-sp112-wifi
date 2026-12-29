@@ -54,6 +54,15 @@ typedef struct {
     volatile bool job_running;
     volatile uint32_t job_gen;      // counts jobs: a cancel timer only stops the job it was armed for
     volatile uint32_t cancel_gen;
+    // what the printer said when asked (driver->query), by query_task
+    char query[96];
+    bool query_ok;
+    int64_t query_wanted;           // when the status was last looked at, us
+    // the jobs the printer took whole (under s_query_lock)
+    int jobs;                       // PRINTER_JOBS_DONE, _PRINTING, _LOST
+    int ready;                      // answers in a row that it has nothing to do
+    int64_t jobs_since;             // when it took the last one, us
+    int64_t clear_at;               // when it last said what it does, us
 } slot_t;
 
 static slot_t s_slots[USB_PRINTER_SLOTS];
@@ -69,7 +78,7 @@ static pthread_mutex_t s_active_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // The shared buffer takes all the PSRAM but this much, left for everything
 // else (encoder strips, raster buffers, ...)
-#define PSRAM_RESERVE (512 * 1024)
+#define PSRAM_RESERVE (CONFIG_PSRAM_RESERVE_KB * 1024)
 #define SHARED_BUF_MIN (1024 * 1024)
 
 // MODE=dev: no printer; jobs are converted, checksummed and kept in the
@@ -93,12 +102,132 @@ static void add_reason(airprint_status_t *st, const char *reason)
         st->reasons[st->nreasons++] = reason;
 }
 
+// A printer that has to be asked for its status (driver->query) is asked from
+// a task of its own: a control transfer can take seconds, and get_status runs
+// with the server's lock held. Every 2 s while somebody looks at the status,
+// or a job is held up, every 5 s while a job's data goes to the printer, else
+// once a minute.
+#define QUERY_JOB_US (5 * 1000000LL)
+#define QUERY_LOOKING_US (15 * 1000000LL)
+#define QUERY_IDLE_US (60 * 1000000LL)
+#define QUERY_FINISHING_US (10 * 60 * 1000000LL)    // every 2 s this long after a job, too
+#define QUERY_FAILS 3           // unanswered this often in a row: only once a minute
+static pthread_mutex_t s_query_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int query_ctrl_in(void *ctx, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf,
+                         size_t len)
+{
+    return usb_printer_control_in(((slot_t *)ctx)->slot, type, request, value, index, buf, len);
+}
+
+static void query_set(slot_t *s, const char *data)
+{
+    pthread_mutex_lock(&s_query_lock);
+    if (strcmp(s->query, data))
+        ESP_LOGI(TAG, "[%d] printer status: %s", s->slot, data[0] ? data : "unknown");
+    snprintf(s->query, sizeof(s->query), "%s", data);
+    s->query_ok = data[0] != 0;
+    pthread_mutex_unlock(&s_query_lock);
+}
+
+static int query_activity(const printer_driver_t *drv, const char *data)
+{
+    airprint_status_t st = {0};
+    if (data[0] && drv->status)
+        drv->status(NULL, NULL, data, &st);
+    return st.activity;
+}
+
+// Does a job have to wait for somebody? An answer without a status code says
+// nothing: what the printer reported before still holds, for WAIT_UNHEARD_US.
+#define WAIT_UNHEARD_US (5 * 60 * 1000000LL)
+static bool query_waits(const printer_driver_t *drv, const char *data, int64_t now, int64_t *heard, bool before)
+{
+    if (strstr(data, "CODE=")) {
+        *heard = now;
+        return query_activity(drv, data) == PRINTER_NEEDS_HELP;
+    }
+    return before && now - *heard < WAIT_UNHEARD_US;
+}
+
+// Is the printer done with the jobs it took? It says so a few times in a row:
+// right after a job it may not have started, and it may pause between pages.
+#define READY_ANSWERS 3
+static bool query_finished(int activity, int *ready)
+{
+    *ready = activity == PRINTER_READY ? *ready + 1 : 0;
+    return *ready >= READY_ANSWERS;
+}
+
+// What to tell about them: nothing clear for UNHEARD_US is not "printing"
+#define UNHEARD_US (60 * 1000000LL)
+static int query_jobs(int jobs, int64_t now, int64_t clear_at)
+{
+    return jobs == PRINTER_JOBS_PRINTING && now - clear_at > UNHEARD_US ? PRINTER_JOBS_UNHEARD : jobs;
+}
+
+static void query_task(void *arg)
+{
+    int64_t asked[USB_PRINTER_SLOTS] = {0};
+    int fails[USB_PRINTER_SLOTS] = {0};
+    bool error[USB_PRINTER_SLOTS] = {0};
+    int64_t heard[USB_PRINTER_SLOTS] = {0};
+    for (;;) {
+        for (int i = 0; i < USB_PRINTER_SLOTS; i++) {
+            slot_t *s = &s_slots[i];
+            const printer_driver_t *drv = print_job_driver(i);
+            usb_printer_info_t info;
+            if (!drv->query || !usb_printer_get_info(i, &info) || !info.supported) {
+                query_set(s, "");
+                pthread_mutex_lock(&s_query_lock);
+                if (s->jobs == PRINTER_JOBS_PRINTING)
+                    s->jobs = PRINTER_JOBS_LOST;
+                pthread_mutex_unlock(&s_query_lock);
+                asked[i] = 0;
+                fails[i] = 0;
+                error[i] = false;
+                continue;
+            }
+            // a printer taking a job's data is asked less often, unless it
+            // stopped taking it, or an error it reported may be over
+            bool job = usb_printer_job_active(i);
+            int64_t now = esp_timer_get_time();
+            if (job && !error[i] && !usb_printer_blocked(i) && now - asked[i] < QUERY_JOB_US)
+                continue;
+            pthread_mutex_lock(&s_query_lock);
+            bool looking = job || (s->query_wanted && now - s->query_wanted < QUERY_LOOKING_US) ||
+                           (s->jobs == PRINTER_JOBS_PRINTING && now - s->jobs_since < QUERY_FINISHING_US);
+            pthread_mutex_unlock(&s_query_lock);
+            if (asked[i] && now - asked[i] < QUERY_IDLE_US && (!looking || fails[i] >= QUERY_FAILS))
+                continue;
+            asked[i] = now;
+            char data[sizeof(s->query)] = "";
+            drv->query(query_ctrl_in, s, data, sizeof(data));
+            fails[i] = data[0] ? 0 : fails[i] + 1;
+            query_set(s, data);
+            pthread_mutex_lock(&s_query_lock);
+            int activity = query_activity(drv, data);
+            if (activity != PRINTER_UNCLEAR)
+                s->clear_at = now;
+            if (s->jobs == PRINTER_JOBS_PRINTING && !job && query_finished(activity, &s->ready))
+                s->jobs = PRINTER_JOBS_DONE;
+            pthread_mutex_unlock(&s_query_lock);
+            error[i] = query_waits(drv, data, now, &heard[i], error[i]);
+            usb_printer_set_waiting(i, error[i]);
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
 static void get_status(void *ctx, airprint_status_t *st)
 {
     slot_t *s = ctx;
     st->connected = usb_printer_connected(s->slot);
     // printer 1 only exists while a printer is plugged in there
     st->absent = s->slot > 0 && !st->connected;
+    pthread_mutex_lock(&s_query_lock);
+    st->jobs = query_jobs(s->jobs, esp_timer_get_time(), s->clear_at);
+    pthread_mutex_unlock(&s_query_lock);
     if (!st->connected)
         return;
     usb_printer_info_t info;
@@ -121,12 +250,20 @@ static void get_status(void *ctx, airprint_status_t *st)
     usb_printer_status_t cs;
     bool have = usb_printer_get_status(s->slot, &cs);
     const printer_driver_t *drv = print_job_driver(s->slot);
-    if (drv->status)
+    char query[sizeof(s->query)];
+    pthread_mutex_lock(&s_query_lock);
+    memcpy(query, s->query, sizeof(query));
+    bool asked = s->query_ok;
+    s->query_wanted = esp_timer_get_time();
+    pthread_mutex_unlock(&s_query_lock);
+    if (drv->status && drv->query)
+        drv->status(NULL, NULL, asked ? query : NULL, st);
+    else if (drv->status)
         drv->status(have ? cs.state : NULL, have ? cs.detail : NULL, have ? cs.data : NULL, st);
     const char *d = have ? cs.detail : "";
     // USB printer class port status: paper empty
     uint8_t port = 0;
-    if (!s->job_running && !scanning && usb_printer_port_status(s->slot, &port) == ESP_OK && (port & 0x20) &&
+    if (!(asked && strstr(query, "CODE=")) && !s->job_running && !scanning && usb_printer_port_status(s->slot, &port) == ESP_OK && (port & 0x20) &&
         !strstr(d, "MediaEmpty")) {
         add_reason(st, "media-empty-error");
         snprintf(st->message, sizeof(st->message), "Out of paper");
@@ -170,6 +307,20 @@ static int job_close(void *ctx, bool ok)
     esp_timer_stop(s->cancel_timer);
     s->job_running = false;
     return sent ? 0 : -1;
+}
+
+// A printer that can be asked tells when the paper is out, even if it has not
+// answered so far
+static void job_taken(void *ctx)
+{
+    slot_t *s = ctx;
+    if (!print_job_driver(s->slot)->query)
+        return;
+    pthread_mutex_lock(&s_query_lock);
+    s->jobs = PRINTER_JOBS_PRINTING;
+    s->ready = 0;
+    s->jobs_since = s->clear_at = esp_timer_get_time();
+    pthread_mutex_unlock(&s_query_lock);
 }
 
 static void cancel_timeout(void *arg)
@@ -754,6 +905,7 @@ static void slot_init(slot_t *s, int slot)
         .owns_scanner = owns_scanner_hook,
         .job_sync = job_sync,
         .job_close = job_close,
+        .job_taken = job_taken,
         .job_cancel = job_cancel,
         .job_state = job_state,
         .identify = identify,
@@ -796,6 +948,7 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
         cfg->job_write = dev_job_write;
         cfg->job_sync = dev_job_sync;
         cfg->job_close = dev_job_close;
+        cfg->job_taken = NULL;
         cfg->job_cancel = NULL;
         cfg->http_handler = dev_http;
         if (fake_scanner_init(&s_fake_scanner, DEV_SCANNER_RATE) == 0) {
@@ -821,6 +974,8 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
     }
     if (events_start() != 0)
         return ESP_FAIL;
+    if (!dev && xTaskCreate(query_task, "prn_query", 4096, NULL, 3, NULL) != pdPASS)
+        ESP_LOGW(TAG, "no memory for the status task: no toner level");
     const esp_timer_create_args_t rargs = {.callback = mdns_retry_cb, .name = "mdns_retry"};
     esp_timer_create(&rargs, &s_mdns_retry);
     esp_err_t err = start_mdns(hostname);

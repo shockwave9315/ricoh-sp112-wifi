@@ -154,9 +154,18 @@ int raster_decode(raster_read_fn read, void *ctx, const raster_cb_t *cb, void *u
             uint32_t npages = be32(h + 4);
             uint8_t ph[32];
             for (;;) {
-                int e = rd(r, ph, sizeof(ph));
-                if (e == 1)
-                    break;      // end of data
+                bool all = npages && (uint32_t)pages == npages;     // the pages it said it has
+                int e = rd(r, ph, all ? 1 : sizeof(ph));
+                if (all) {
+                    if (e == 0)
+                        ret = RASTER_ERR_FORMAT;    // more follows: what was printed is not all of it
+                    break;      // a lost connection no longer matters
+                }
+                if (e == 1) {   // end of data: before the last page, if the count is known
+                    if (npages && npages != 0xffffffff)
+                        ret = RASTER_ERR_IO;
+                    break;
+                }
                 if (e) {
                     ret = RASTER_ERR_IO;
                     break;
@@ -178,8 +187,6 @@ int raster_decode(raster_read_fn read, void *ctx, const raster_cb_t *cb, void *u
                 if ((ret = decode_page(r, &pg, cb, user)) != 0)
                     break;
                 pages++;
-                if (npages && (uint32_t)pages == npages)
-                    break;
             }
         }
     } else if (memcmp(magic, "RaS2", 4) == 0) {

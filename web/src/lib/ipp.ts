@@ -1,6 +1,7 @@
 // Just enough IPP (RFC 8010/8011) to print from the browser: requests are
 // built here and POSTed to the printer's resource on the device (/ipp/print,
 // /ipp/print2 for the second printer).
+import { server, tr } from './i18n.ts';
 
 export const OP = {
   PRINT_JOB: 0x0002,
@@ -115,21 +116,31 @@ export function statusOk(status: number): boolean {
 }
 
 const STATUS_TEXT: Record<number, string> = {
-  0x0400: 'bad request',
-  0x0406: 'not found',
-  0x040a: 'document format not supported',
-  0x0506: 'the printer is not accepting jobs',
-  0x0507: 'the printer is busy',
-  0x0504: 'the printer reported an error',
+  0x0400: tr('bad request'),
+  0x0406: tr('not found'),
+  0x040a: tr('document format not supported'),
+  0x0506: tr('the printer is not accepting jobs'),
+  0x0507: tr('the printer is busy'),
+  0x0500: tr('the print adapter ran out of memory'),
+  0x0504: tr('the printer reported an error'),
 };
 
 export function statusText(r: IppResponse): string {
   const msg = r.attrs['status-message']?.[0];
-  return msg ? String(msg) : STATUS_TEXT[r.status] || `IPP status 0x${r.status.toString(16).padStart(4, '0')}`;
+  return msg ? server(String(msg)) : STATUS_TEXT[r.status] || tr('IPP status {0}', '0x' + r.status.toString(16).padStart(4, '0'));
+}
+
+// What went wrong with a Print-Job. The request can succeed for a job that
+// was canceled (by another client too) or dropped.
+export function jobError(r: IppResponse): Error | DOMException | null {
+  if (!statusOk(r.status)) return new Error(statusText(r));
+  const state = Number(r.attrs['job-state']?.[0] || 9);
+  if (state === 7) return new DOMException(tr('canceled'), 'AbortError');
+  return state === 8 ? new Error(tr('the job was not finished')) : null;
 }
 
 function user(): string {
-  return 'Web browser';
+  return tr('Web browser');
 }
 
 export function printJobRequest(jobName: string, format: string, path = DEFAULT_PATH): Uint8Array {

@@ -48,3 +48,7 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 # task list on the debug server's /info
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+
+# Ricoh SP 112 board: no scanner, so most of the PSRAM spools print pages
+CONFIG_PRINTER_DRIVER="ricoh-sp112"
+CONFIG_PSRAM_RESERVE_KB=5120

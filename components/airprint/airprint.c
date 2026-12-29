@@ -19,6 +19,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -54,6 +55,14 @@
 #define IDLE_TIMEOUT_S 15
 #define MAX_JOBS 10
 #define MULTIPLE_OP_TIMEOUT_S 60
+#ifndef DRAIN_WAIT_S
+#define DRAIN_WAIT_S 30     // the rest of a refused or canceled document (drain_body)
+#define DRAIN_MAX_S 600
+#endif
+#define DRAIN_MIN_RATE 16   // bytes per ms
+#ifndef PAGE_WAIT_S
+#define PAGE_WAIT_S 600     // a client that trickles does not hold the printer for good
+#endif
 
 #define MAX_PAPERS 8         // of a driver, in the IPP attributes
 
@@ -80,6 +89,8 @@ typedef struct {
     volatile int line, height;  // progress of the page being printed (read without the lock)
     volatile bool cancel;
     int printer;                // index in s_prn
+    bool in_printer;            // completed: the printer has all of it, but may still be printing
+    bool unconfirmed;           // completed: the printer went away before it said that it was done
     int pinned;                 // requests still answering with this entry: not reused
 } job_t;
 
@@ -91,6 +102,7 @@ typedef struct {
     pthread_mutex_t cache_lock;
     airprint_status_t cached;
     time_t cached_at;
+    int taken;                  // counts the jobs the printer took whole
 } prn_t;
 
 static const airprint_config_t *s_cfg;     // the server: printer 0's config (ports, http_handler)
@@ -133,14 +145,62 @@ struct airprint_http {
     bool body_eof;
     bool in_chunks;             // a chunk was read: CRLF precedes the next size line
     bool detached;              // the socket was handed over (airprint_http_detach)
+    // while a document is read (print_document)
+    int64_t wait_left_us;       // how long recv may still wait for this page's data; 0: no limit
+    int64_t deadline_us;        // no recv after this (now_us), 0: none
+    const volatile bool *cancel;
 };
 typedef struct airprint_http conn_t;
+
+static int64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
 
 static int conn_fill(conn_t *c)
 {
     if (c->pos < c->len)
         return 0;
-    ssize_t n = recv(c->fd, c->buf, sizeof(c->buf), 0);
+    if (c->cancel && *c->cancel) {
+        if (c->chunked)
+            c->keep_alive = false;      // possibly within a chunk's size line
+        return -1;
+    }
+    bool limited = c->wait_left_us || c->deadline_us, late = false;
+    int64_t t0 = limited ? now_us() : 0, left = c->wait_left_us;
+    if (c->deadline_us && (!left || c->deadline_us - t0 < left))
+        left = c->deadline_us - t0;
+    if (limited && left <= 0) {
+        late = true;
+    } else if (limited && left < IDLE_TIMEOUT_S * 1000000LL) {      // recv alone would wait longer
+        int64_t end = t0 + left;
+        int r;
+        do {
+            fd_set set;
+            FD_ZERO(&set);
+            FD_SET(c->fd, &set);
+            struct timeval tv = {.tv_sec = (time_t)(left / 1000000), .tv_usec = (suseconds_t)(left % 1000000)};
+            r = select(c->fd + 1, &set, NULL, NULL, &tv);
+        } while (r < 0 && errno == EINTR && (left = end - now_us()) > 0);
+        late = r <= 0;      // an error too: recv could wait past the limit
+    }
+    ssize_t n = late ? 0 : recv(c->fd, c->buf, sizeof(c->buf), 0);
+    if (limited) {
+        int64_t t1 = now_us();
+        if (c->wait_left_us && (c->wait_left_us -= t1 - t0) <= 0)
+            late = true;
+        if (c->deadline_us && t1 >= c->deadline_us)
+            late = true;
+    }
+    if (late) {
+        LOGW("a document arrives too slowly, giving up");
+        c->wait_left_us = c->deadline_us = 0;
+        c->body_eof = true;             // answer and close, without waiting for the rest
+        c->keep_alive = false;
+        return -1;
+    }
     if (n <= 0)
         return -1;
     c->pos = 0;
@@ -241,22 +301,20 @@ static int body_read_exact(void *ctx, uint8_t *buf, size_t n)
     return (int)n;
 }
 
-static int64_t now_us(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-}
-
 typedef struct {
     conn_t *c;
     job_t *job;
     int64_t wait_us;            // time spent waiting for document data
+    int page;                   // the page being received
 } doc_reader_t;
 
 static int doc_read(void *ctx, uint8_t *buf, size_t n)
 {
     doc_reader_t *d = ctx;
+    if (d->page != d->job->impressions) {
+        d->page = d->job->impressions;
+        d->c->wait_left_us = PAGE_WAIT_S * 1000000LL;
+    }
     int64_t t0 = now_us();
     int k = body_read(d->c, buf, n);
     d->wait_us += now_us() - t0;
@@ -268,11 +326,16 @@ static int doc_read(void *ctx, uint8_t *buf, size_t n)
 // Discards the rest of the request body. Clients only read the response once
 // they have sent the whole body; closing with unread data would reset the
 // connection and lose the response (libcups then retries the whole job).
+// A client that only trickles is not waited for: DRAIN_WAIT_S, and more only
+// while its data comes at DRAIN_MIN_RATE.
 static void drain_body(conn_t *c)
 {
     uint8_t tmp[512];
-    while (body_read(c, tmp, sizeof(tmp)) > 0)
-        ;
+    c->deadline_us = now_us() + DRAIN_MAX_S * 1000000LL;
+    c->wait_left_us = DRAIN_WAIT_S * 1000000LL;
+    for (int n; (n = body_read(c, tmp, sizeof(tmp))) > 0;)
+        c->wait_left_us += n * 1000LL / DRAIN_MIN_RATE;
+    c->wait_left_us = c->deadline_us = 0;
     if (!c->body_eof)
         c->keep_alive = false;
 }
@@ -732,9 +795,10 @@ static void add_printer_attrs(ipp_out_t *o, const conn_t *c, const prn_t *p, con
             for (int i = 0; i < st.nsupplies; i++) {
                 char s[200];
                 int n = snprintf(s, sizeof(s),
-                                 "index=%d;class=supplyThatIsConsumed;type=ink;unit=percent;maxcapacity=100;level=%d;"
+                                 "index=%d;class=supplyThatIsConsumed;type=%s;unit=percent;maxcapacity=100;level=%d;"
                                  "colorantname=%s;",
-                                 i + 1, st.supply[i].level, i == 0 ? "black" : "multi-color");
+                                 i + 1, st.supply[i].type ? st.supply[i].type : "ink", st.supply[i].level,
+                                 i == 0 ? "black" : "multi-color");
                 ipp_out_raw(o, IPP_TAG_STRING, i == 0 ? "printer-supply" : NULL, s, n);
             }
         }
@@ -758,7 +822,8 @@ static void add_printer_attrs(ipp_out_t *o, const conn_t *c, const prn_t *p, con
                 ipp_out_int(o, IPP_TAG_INTEGER, i == 0 ? "marker-high-levels" : NULL, 100);
         if (W("marker-types"))
             for (int i = 0; i < st.nsupplies; i++)
-                ipp_out_str(o, IPP_TAG_KEYWORD, i == 0 ? "marker-types" : NULL, "ink-cartridge");
+                ipp_out_str(o, IPP_TAG_KEYWORD, i == 0 ? "marker-types" : NULL,
+                            st.supply[i].type ? st.supply[i].type : "ink-cartridge");
     } else {
         // the attributes must exist, with matching counts
         if (W("printer-supply"))
@@ -984,6 +1049,7 @@ typedef struct {
     const printer_driver_t *driver; // owns drv_job, even if another printer attaches
     void *drv_job;              // the driver's job, once the first page started
     int dpi;
+    int paper;                  // the job's, in the driver's list
     int err;                    // first failure, an IPP status
     int stop;                   // a callback stopped the decoder (raster_decode then returns it, > 0)
 } pipe_t;
@@ -1000,8 +1066,11 @@ static int pipe_write(void *ctx, const uint8_t *data, size_t len)
 
 static int pipe_sync(void *ctx, const char *what)
 {
-    const pipe_t *p = ctx;
-    return p->cfg->job_sync ? p->cfg->job_sync(p->cfg->ctx, what) : 0;
+    pipe_t *p = ctx;
+    int64_t t0 = now_us();
+    int r = p->cfg->job_sync ? p->cfg->job_sync(p->cfg->ctx, what) : 0;
+    p->out_us += now_us() - t0;
+    return r;
 }
 
 static int pipe_page_begin(void *user, const raster_page_t *pg)
@@ -1020,8 +1089,16 @@ static int pipe_page_begin(void *user, const raster_page_t *pg)
         p->err = IPP_DOCUMENT_FORMAT_ERROR;
         return 2;
     }
+    // a page must fit on the job's paper: the drivers cut off the rest, and
+    // none turns a page that lies on its side (clients do that)
+    int paper = p->drv_job ? p->paper : printer_driver_paper_for(d, pg->width, pg->height, pg->dpi);
+    if (paper < 0 || !printer_driver_fits(d, paper, pg->width, pg->height, pg->dpi)) {
+        LOGW("page %d: %d x %d pixels at %d dpi, too large for the paper", pg->page, pg->width, pg->height, pg->dpi);
+        p->err = IPP_DOCUMENT_FORMAT_ERROR;
+        return 2;
+    }
     if (!p->drv_job) {
-        int paper = printer_driver_paper_for(d, pg->height, pg->dpi);
+        p->paper = paper;
         p->io = (printer_io_t){.write = pipe_write, .sync = pipe_sync, .ctx = p};
         p->dpi = pg->dpi;
         static const char *const SIDES[] = {"one-sided", "two-sided long edge", "two-sided short edge"};
@@ -1053,7 +1130,9 @@ static int pipe_line(void *user, int y, const uint8_t *px)
         vTaskDelay(1);      // let the idle task run (task watchdog)
 #endif
     int64_t t0 = now_us();
-    int r = p->driver->page_line(p->drv_job, y, px) ? 4 : 0;
+    int e = p->driver->page_line(p->drv_job, y, px), r = e ? 4 : 0;
+    if (e == PRINTER_PAGE_TOO_COMPLEX)
+        p->err = IPP_INTERNAL_ERROR;    // no memory: the printer is fine
     p->render_us += now_us() - t0;
     p->job->line = y + 1;
     return r;
@@ -1062,7 +1141,12 @@ static int pipe_line(void *user, int y, const uint8_t *px)
 static int pipe_page_end(void *user, const raster_page_t *pg)
 {
     pipe_t *p = user;
-    if (p->driver->page_end(p->drv_job))
+    int64_t t0 = now_us();
+    int e = p->driver->page_end(p->drv_job);
+    p->render_us += now_us() - t0;
+    if (e == PRINTER_PAGE_TOO_COMPLEX)
+        p->err = IPP_INTERNAL_ERROR;    // no memory: the printer is fine
+    if (e)
         return 4;
     pthread_mutex_lock(&s_lock);
     p->job->impressions++;
@@ -1088,10 +1172,40 @@ static int cb_page_end(void *user, const raster_page_t *pg)
     return ((pipe_t *)user)->stop = pipe_page_end(user, pg);
 }
 
+static void get_status_cached(prn_t *p, airprint_status_t *st);
+
+// The next status is asked for, not remembered
+static void status_expire(prn_t *pr)
+{
+    pthread_mutex_lock(&pr->cache_lock);
+    pr->cached_at = 0;
+    pthread_mutex_unlock(&pr->cache_lock);
+}
+
+// The status, and whether the printer is done with the jobs it took
+static void get_status_jobs(prn_t *pr, airprint_status_t *st)
+{
+    pthread_mutex_lock(&s_lock);
+    int before = pr->taken;
+    pthread_mutex_unlock(&s_lock);
+    get_status_cached(pr, st);
+    pthread_mutex_lock(&s_lock);
+    if (pr->taken == before && (st->jobs == PRINTER_JOBS_DONE || st->jobs == PRINTER_JOBS_LOST))
+        for (int i = 0; i < MAX_JOBS; i++) {        // else a job ended since that status
+            job_t *j = &s_jobs[i];
+            if (j->printer == pr->index && j->in_printer) {
+                j->in_printer = false;
+                j->unconfirmed = st->jobs == PRINTER_JOBS_LOST;
+            }
+        }
+    pthread_mutex_unlock(&s_lock);
+}
+
 // Prints the document in the request body. Returns an IPP status.
 static int print_document(conn_t *c, job_t *j)
 {
-    const airprint_config_t *cfg = s_prn[j->printer].cfg;
+    prn_t *pr = &s_prn[j->printer];
+    const airprint_config_t *cfg = pr->cfg;
     if (cfg->job_open && cfg->job_open(cfg->ctx) != 0) {
         pthread_mutex_lock(&s_lock);
         j->reason = "printer-stopped";
@@ -1120,21 +1234,21 @@ static int print_document(conn_t *c, job_t *j)
     }
     p->job = j;
     p->cfg = cfg;
-    doc_reader_t rd = {c, j, 0};
+    doc_reader_t rd = {.c = c, .job = j};
     raster_cb_t cb = {cb_page_begin, cb_line, cb_page_end};
     int64_t t_start = now_us();
+    c->wait_left_us = PAGE_WAIT_S * 1000000LL;
+    c->cancel = &j->cancel;
     int r = raster_decode(doc_read, &rd, &cb, p);
+    c->wait_left_us = 0;
+    c->cancel = NULL;
     if (p->drv_job && p->driver->job_stats) {
         char stats[160];
         p->driver->job_stats(p->drv_job, stats, sizeof(stats));
         if (stats[0])
             LOGI("job %d: %s", j->id, stats);
     }
-    int64_t t_total = now_us() - t_start;
-    LOGI("job %d: %.1f s: %.1f s waiting for data (%.0f KB/s), %.1f s printer output, %.1f s rendering, "
-         "%.1f s decoding", j->id, t_total / 1e6, rd.wait_us / 1e6,
-         rd.wait_us ? j->bytes / 1.024 / (rd.wait_us / 1000.0) : 0.0, p->out_us / 1e6,
-         (p->render_us - p->out_us) / 1e6, (t_total - rd.wait_us - p->render_us) / 1e6);
+    int64_t t_read = now_us() - t_start, out_us = p->out_us;    // without the end of the job
 
     bool canceled = j->cancel;
     bool ok = r > 0 && !canceled && !p->stop;
@@ -1155,12 +1269,25 @@ static int print_document(conn_t *c, job_t *j)
         if (!link_ok)
             ok = false;
     }
+    // what became of the jobs before, while the platform still knows: job_taken
+    // starts over, and nobody may have looked since
+    airprint_status_t st;
+    status_expire(pr);
+    get_status_jobs(pr, &st);
     // link_ok = false (the driver could not finish the stream) makes the
     // platform reset the printer; a cleanly ended stream needs no reset
     if (cfg->job_close && cfg->job_close(cfg->ctx, link_ok) < 0 && !canceled) {
         LOGW("job %d: the end of the job did not reach the printer", j->id);
         ok = false;
     }
+    int64_t t_total = now_us() - t_start;
+    LOGI("job %d: %.1f s: %.1f s waiting for data (%.0f KB/s), %.1f s printer output, %.1f s rendering, "
+         "%.1f s decoding, %.1f s ending the job", j->id, t_total / 1e6, rd.wait_us / 1e6,
+         rd.wait_us ? j->bytes / 1.024 / (rd.wait_us / 1000.0) : 0.0, out_us / 1e6,
+         (p->render_us - out_us) / 1e6, (t_read - rd.wait_us - p->render_us) / 1e6, (t_total - t_read) / 1e6);
+    if (ok && !j->cancel && cfg->job_taken)
+        cfg->job_taken(cfg->ctx);
+    status_expire(pr);      // the status from before the end of the job is not the job's
     if (cfg->job_state)
         cfg->job_state(cfg->ctx, false);
 
@@ -1171,6 +1298,8 @@ static int print_document(conn_t *c, job_t *j)
         job_finish(j, JOB_CANCELED);
     } else if (ok) {
         job_finish(j, JOB_COMPLETED);
+        j->in_printer = true;
+        pr->taken++;
     } else {
         if (r == 0) {
             j->reason = "document-format-error";
@@ -1178,14 +1307,18 @@ static int print_document(conn_t *c, job_t *j)
         } else if (r < 0) {
             bool bad_data = r == RASTER_ERR_UNSUPPORTED || r == RASTER_ERR_FORMAT;
             j->reason = bad_data ? "document-unprintable-error" : "aborted-by-system";
-            if (r == RASTER_ERR_IO)
+            if (r == RASTER_ERR_IO && c->body_eof)
+                status = IPP_DOCUMENT_FORMAT_ERROR;     // cut short, or given up on (doc_read)
+            else if (r == RASTER_ERR_IO)
                 status = IPP_OK;    // client went away; nobody reads the status
+            else if (r == RASTER_ERR_NOMEM)
+                status = IPP_INTERNAL_ERROR;
             else if (bad_data && !p->drv_job)
                 status = IPP_DOCUMENT_FORMAT_NOT_SUPPORTED;  // not URF/PWG at all (autodetect failed)
             else
                 status = IPP_DOCUMENT_FORMAT_ERROR;
         } else if (p->err) {
-            j->reason = "document-unprintable-error";
+            j->reason = p->err == IPP_INTERNAL_ERROR ? "aborted-by-system" : "document-unprintable-error";
             status = p->err;
         } else {
             j->reason = "printer-stopped";
@@ -1544,7 +1677,7 @@ int airprint_get_activity(int printer, airprint_activity_t *a)
 static size_t printer_json(prn_t *pr, char *buf, size_t p, size_t n)
 {
     airprint_status_t st;
-    get_status_cached(pr, &st);
+    get_status_jobs(pr, &st);
     const printer_driver_t *d = pr->cfg->driver;
 #define PUT(...) (p += (size_t)snprintf(buf + p, p < n ? n - p : 0, __VA_ARGS__))
 #define STR(s) (p = events_json_str(buf, p, n, (s)))
@@ -1611,6 +1744,11 @@ static size_t printer_json(prn_t *pr, char *buf, size_t p, size_t n)
         PUT(",\"user\":");
         STR(j->user);
         // a time, not an age: the snapshot only changes when something happens
+        // completed: the printer has all of it; printing: but may not be done yet
+        if (j->in_printer)
+            PUT(",\"printing\":true");
+        if (j->unconfirmed || (j->in_printer && st.jobs == PRINTER_JOBS_UNHEARD))
+            PUT(",\"unconfirmed\":true");
         PUT(",\"state\":\"%s\",\"reason\":\"%s\",\"pages\":%d,\"bytes\":%lld,\"time\":%lld}",
             job_state_name(j->state), job_reason(j), j->impressions, (long long)j->bytes,
             (long long)(j->completed ? j->completed : j->created));
@@ -1669,7 +1807,8 @@ static void handle_get(conn_t *c)
                      st.connected ? (st.message[0] ? st.message : "Ready") : "Printer not connected",
                      s_cfg->home_html ? s_cfg->home_html : "");
     for (int i = 0; i < st.nsupplies && n < 3500; i++)
-        n += snprintf(html + n, 4096 - n, "<tr><td>%s ink</td><td>%s%d%%</td></tr>", st.supply[i].name,
+        n += snprintf(html + n, 4096 - n, "<tr><td>%s %s</td><td>%s%d%%</td></tr>", st.supply[i].name,
+                      st.supply[i].type ? st.supply[i].type : "ink",
                       st.supply[i].level < 0 ? "unknown " : "", st.supply[i].level < 0 ? 0 : st.supply[i].level);
     n += snprintf(html + n, 4096 - n, "</table><h2>Recent jobs</h2><table>");
     pthread_mutex_lock(&s_lock);
@@ -1830,19 +1969,26 @@ static void conn_stacks_in_psram(void)
 #endif
 }
 
-static void *listen_thread(void *arg)
+static int listen_on(int port)
 {
-    int port = (int)(intptr_t)arg;
-    conn_stacks_in_psram();     // per thread: for the connections this one starts
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = INADDR_ANY};
     if (ls < 0 || bind(ls, (struct sockaddr *)&addr, sizeof(addr)) || listen(ls, 4)) {
         LOGW("cannot listen on port %d (errno %d)", port, errno);
-        return NULL;
+        if (ls >= 0)
+            close(ls);
+        return -1;
     }
     LOGI("%s server listening on port %d", port == s_cfg->port ? "IPP" : "web", port);
+    return ls;
+}
+
+static void *listen_thread(void *arg)
+{
+    int ls = (int)(intptr_t)arg;
+    conn_stacks_in_psram();     // per thread: for the connections this one starts
     for (;;) {
         int fd = accept(ls, NULL, NULL);
         if (fd < 0)
@@ -1906,14 +2052,24 @@ int airprint_start(const airprint_config_t *cfg)
     s_start = time(NULL);
     if (s_nprn == 0 && airprint_add_printer(cfg) != 0)
         return -1;
+    // listening before this returns: the caller learns that it works. Without
+    // the web page the printer still prints.
+    // (no memory for its thread included)
+    int ipp = listen_on(cfg->port), web = ipp >= 0 && cfg->web_port ? listen_on(cfg->web_port) : -1;
+    if (ipp < 0)
+        return -1;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, LISTEN_STACK_SIZE);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t th;
-    int r = pthread_create(&th, &attr, listen_thread, (void *)(intptr_t)cfg->port);
-    if (r == 0 && cfg->web_port)
-        r = pthread_create(&th, &attr, listen_thread, (void *)(intptr_t)cfg->web_port);
+    int r = pthread_create(&th, &attr, listen_thread, (void *)(intptr_t)ipp);
+    if (r != 0)
+        close(ipp);
+    if (web >= 0 && (r != 0 || pthread_create(&th, &attr, listen_thread, (void *)(intptr_t)web) != 0)) {
+        LOGW("no web page on port %d", cfg->web_port);
+        close(web);
+    }
     pthread_attr_destroy(&attr);
     return r;
 }

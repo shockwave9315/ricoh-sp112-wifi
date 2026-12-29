@@ -2,10 +2,11 @@
 // time (phones limit the canvas size), compressed to URF and sent to the
 // device as an IPP Print-Job, which streams them straight to the printer.
 
-import { decodeResponse, printJobRequest, statusOk, statusText } from './ipp';
+import { decodeResponse, printJobRequest, jobError } from './ipp';
 import { paperPixels, place, type Fit, type Margins, type Orientation, type PaperId, type Sheet } from './layout';
 import type { Source } from './source';
 import { UrfLineEncoder, urfFileHeader, urfPageHeader } from './urf';
+import { tr } from './i18n';
 
 export interface PrintOptions {
   paper: PaperId | Sheet;
@@ -42,7 +43,7 @@ export async function renderJob(src: Source, o: PrintOptions, progress: Progress
     const enc = new UrfLineEncoder(W, o.gray);
     const parts: BlobPart[] = [header as BlobPart];
     for (let y0 = 0; y0 < H; y0 += band) {
-      if (signal.aborted) throw new DOMException('canceled', 'AbortError');
+      if (signal.aborted) throw new DOMException(tr('canceled'), 'AbortError');
       const rows = Math.min(band, H - y0);
       if (y0 + rows <= top || y0 >= bottom) {
         enc.addWhite(rows);
@@ -88,17 +89,18 @@ export function sendJob(
     xhr.responseType = 'arraybuffer';
     xhr.upload.onprogress = (e) => e.lengthComputable && upload(e.loaded / e.total);
     xhr.onload = () => {
-      if (xhr.status !== 200) return reject(new Error(`the printer answered HTTP ${xhr.status}`));
+      if (xhr.status !== 200) return reject(new Error(tr('the printer answered HTTP {0}', xhr.status)));
       try {
         const r = decodeResponse(xhr.response);
-        if (!statusOk(r.status)) return reject(new Error(statusText(r)));
+        const err = jobError(r);
+        if (err) return reject(err);
         resolve({ jobId: Number(r.attrs['job-id']?.[0] || 0) });
       } catch (e) {
         reject(e);
       }
     };
-    xhr.onerror = () => reject(new Error('the connection to the printer was lost'));
-    xhr.onabort = () => reject(new DOMException('canceled', 'AbortError'));
+    xhr.onerror = () => reject(new Error(tr('the connection to the printer was lost')));
+    xhr.onabort = () => reject(new DOMException(tr('canceled'), 'AbortError'));
     signal.addEventListener('abort', () => xhr.abort());
     xhr.send(new Blob([printJobRequest(name, 'image/urf', path) as BlobPart, doc]));
   });

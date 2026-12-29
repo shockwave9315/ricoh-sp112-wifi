@@ -4,6 +4,7 @@
 
 import type { Sheet } from './layout';
 import type { Source } from './source';
+import { tr } from './i18n';
 
 const MARGIN = 14.17; // 5 mm, in points
 
@@ -33,7 +34,7 @@ function drawPage(c: CanvasRenderingContext2D, w: number, h: number, info: strin
   const x = 50;
   let y = 70;
   c.font = 'bold 28px sans-serif';
-  c.fillText('Test page', x, y);
+  c.fillText(tr('Test page'), x, y);
   c.font = '12px sans-serif';
   for (const line of info) {
     y += 18;
@@ -44,7 +45,7 @@ function drawPage(c: CanvasRenderingContext2D, w: number, h: number, info: strin
   y += 34;
   for (const size of [6, 8, 10, 12, 16, 24]) {
     c.font = `${size}px sans-serif`;
-    const sample = size < 20 ? 'The quick brown fox jumps over the lazy dog 0123456789' : 'Quick brown fox 0123456789';
+    const sample = size < 20 ? tr('The quick brown fox jumps over the lazy dog 0123456789') : tr('Quick brown fox 0123456789');
     c.fillText(`${size} pt: ${sample}`, x, y);
     y += size + 8;
   }
@@ -108,6 +109,7 @@ function drawPage(c: CanvasRenderingContext2D, w: number, h: number, info: strin
 
   // corner marks: the printable area's corners should all be on the sheet
   c.font = '8px sans-serif';
-  c.fillText('top left', MARGIN + 4, MARGIN + 10);
-  c.fillText('bottom right', w - MARGIN - 52, h - MARGIN - 4);
+  c.fillText(tr('top left'), MARGIN + 4, MARGIN + 10);
+  const corner = tr('bottom right');
+  c.fillText(corner, w - MARGIN - 4 - c.measureText(corner).width, h - MARGIN - 4);
 }

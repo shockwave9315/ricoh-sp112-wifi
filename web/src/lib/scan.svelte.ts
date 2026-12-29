@@ -8,6 +8,7 @@ import { device, onState, type ScanState } from './device.svelte';
 import { addFile, stamp, storedFile, type StoredFile } from './files.svelte';
 import { toast } from './ui.svelte';
 import { upload } from './webdav.svelte';
+import { tr } from './i18n';
 
 export type ScanPaper = 'a4' | 'letter' | 'card';
 
@@ -58,7 +59,7 @@ function setPreview(parts: BlobPart[], id: string) {
 }
 
 function scanName() {
-  return `Scan ${stamp()}.jpg`;
+  return tr('Scan {0}.jpg', stamp());
 }
 
 // Saves a kept scan once per browser; fresh: this tab stored it.
@@ -113,13 +114,13 @@ async function follow(id: string) {
     }
     if (state === 'done' && from) {
       const { file, fresh } = await save(id, new Blob(parts, { type: 'image/jpeg' }));
-      if (fresh) toast('Scan saved to Files', 'ok');
+      if (fresh) toast(tr('Scan saved to Files'), 'ok');
       settle(id, file);
     } else {
       settle(id, null);
     }
   } catch (e) {
-    scanUi.error = `Lost the scan: ${(e as Error).message}`;
+    scanUi.error = tr('Lost the scan: {0}', (e as Error).message);
     settle(id, null);
   } finally {
     if (following === id) following = '';
@@ -206,10 +207,10 @@ export async function startStream(paper: ScanPaper, dpi: number): Promise<Stored
     }
     const f = await addFile({ name: scanName(), blob: new Blob(parts, { type: 'image/jpeg' }), source: 'scan' });
     scanUi.lastFile = f;
-    toast('Scan saved to Files', 'ok');
+    toast(tr('Scan saved to Files'), 'ok');
     if (device.dav?.auto) {
       if (confirmed === 'done') void upload([{ ...f, name: `scan-${scanId}.jpg` }], true);
-      else toast('Could not confirm scan completion. WebDAV upload skipped.', 'error');
+      else toast(tr('Could not confirm scan completion. WebDAV upload skipped.'), 'error');
     }
     return f;
   } catch (e) {
@@ -230,5 +231,5 @@ export function scanProgress(st: ScanState | null): number {
 }
 
 export function sourceLabel(s: string): string {
-  return s === 'button' ? 'the button on the printer' : s === 'escl' ? 'a computer (AirScan)' : 'the web page';
+  return s === 'button' ? tr('the button on the printer') : s === 'escl' ? tr('a computer (AirScan)') : tr('the web page');
 }

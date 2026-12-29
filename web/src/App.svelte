@@ -16,10 +16,17 @@
   import { loadWork } from './lib/process.svelte';
   import { initScanSync } from './lib/scan.svelte';
   import { ui } from './lib/ui.svelte';
+  import { tr } from './lib/i18n';
 
   const ROUTES = ['printer', 'scanner', 'files', 'process', 'settings'] as const;
   type Route = (typeof ROUTES)[number];
-  const TITLES: Record<Route, string> = { printer: 'Printer', scanner: 'Scanner', files: 'Files', process: 'Process', settings: 'Settings' };
+  const TITLES: Record<Route, string> = {
+    printer: tr('Printer'),
+    scanner: tr('Scanner'),
+    files: tr('Files'),
+    process: tr('Process'),
+    settings: tr('Settings'),
+  };
 
   let hash = $state(location.hash);
   let narrow = $state(false);
@@ -46,8 +53,8 @@
 
   $effect(() => {
     const ps = visiblePrinters();
-    const name = ps.length > 1 ? 'Printers' : ps[0]?.name;
-    document.title = current ? `${TITLES[current]} · ${name || 'Printer'}` : name || 'Printer';
+    const name = ps.length > 1 ? tr('Printers') : ps[0]?.name;
+    document.title = current ? `${TITLES[current]} · ${name || tr('Printer')}` : name || tr('Printer');
   });
 </script>
 
@@ -57,7 +64,7 @@
     <main>
       {#if narrow}
         <header class="topbar">
-          <a class="icon-btn" href="#/" aria-label="Back to the menu"><ArrowLeft size={20} /></a>
+          <a class="icon-btn" href="#/" aria-label={tr('Back to the menu')}><ArrowLeft size={20} /></a>
           <h1>{TITLES[current]}</h1>
         </header>
       {/if}

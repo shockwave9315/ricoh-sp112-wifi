@@ -21,6 +21,7 @@
   import { go, openPrint, openViewer, toast } from '../lib/ui.svelte';
   import { defaultPaper } from '../lib/layout';
   import { noScannerMessage } from '../lib/scanner';
+  import { tr } from '../lib/i18n';
 
   const saved = (() => {
     try {
@@ -51,13 +52,13 @@
   const statusText = $derived.by(() => {
     if (!st) return '';
     if (scanning) {
-      const who = st.source && st.source !== 'web' && st.source !== 'stream' ? ` · started from ${sourceLabel(st.source)}` : '';
-      if (!st.lines) return `Warming up and calibrating…${who}`;
-      return `Scanning ${Math.round(progress * 100)}% · ${formatSize(scanUi.received || st.bytes)}${who}`;
+      const who = st.source && st.source !== 'web' && st.source !== 'stream' ? tr(' · started from {0}', sourceLabel(st.source)) : '';
+      if (!st.lines) return tr('Warming up and calibrating…') + who;
+      return tr('Scanning {0}% · {1}', Math.round(progress * 100), formatSize(scanUi.received || st.bytes)) + who;
     }
-    if (st.state === 'failed') return `Scan failed: ${st.error}`;
-    if (st.state === 'canceled') return 'Canceled';
-    if (st.state === 'done') return `Done: ${st.width} × ${st.height} pixels at ${st.dpi} dpi in ${Math.round(st.elapsed)} s`;
+    if (st.state === 'failed') return tr('Scan failed: {0}', st.error);
+    if (st.state === 'canceled') return tr('Canceled');
+    if (st.state === 'done') return tr('Done: {0} × {1} pixels at {2} dpi in {3} s', st.width, st.height, st.dpi, Math.round(st.elapsed));
     return '';
   });
 
@@ -81,39 +82,39 @@
 
 <div class="layout">
   <section class="card card-pad settings">
-    <h2>Scan</h2>
+    <h2>{tr('Scan')}</h2>
     <div class="field">
-      <span class="label">Original</span>
+      <span class="label">{tr('Original')}</span>
       <div class="seg">
         <button class:on={paper === 'a4'} onclick={() => (paper = 'a4')} disabled={scanning}>A4</button>
         <button class:on={paper === 'letter'} onclick={() => (paper = 'letter')} disabled={scanning}>Letter</button>
-        <button class:on={paper === 'card'} onclick={() => (paper = 'card')} disabled={scanning}>ID card</button>
+        <button class:on={paper === 'card'} onclick={() => (paper = 'card')} disabled={scanning}>{tr('ID card')}</button>
       </div>
       {#if paper === 'card'}
-        <p class="muted small">Put the card in the corner of the glass, by the arrow. Only that corner is scanned, which is quick.</p>
+        <p class="muted small">{tr('Put the card in the corner of the glass, by the arrow. Only that corner is scanned, which is quick.')}</p>
       {/if}
     </div>
     <div class="field">
-      <span class="label">Resolution</span>
+      <span class="label">{tr('Resolution')}</span>
       <div class="seg">
         {#each [150, 300, 600] as d}
           <button class:on={dpi === d} onclick={() => (dpi = d)} disabled={scanning}>{d} dpi</button>
         {/each}
       </div>
       <p class="muted small">
-        {#if dpi === 150}Quick, for reading on screen.{:else if dpi === 300}Documents and copies.{:else}Photos. Slow, and only this browser receives it: keep this page open.{/if}
+        {#if dpi === 150}{tr('Quick, for reading on screen.')}{:else if dpi === 300}{tr('Documents and copies.')}{:else}{tr('Photos. Slow, and only this browser receives it: keep this page open.')}{/if}
       </p>
     </div>
     <div class="go">
       {#if scanning}
-        <button class="btn big danger" onclick={cancelScan}><CircleStop size={18} /> Cancel</button>
+        <button class="btn big danger" onclick={cancelScan}><CircleStop size={18} /> {tr('Cancel')}</button>
       {:else}
         <button
           class="btn primary big"
           onclick={scan}
           disabled={starting || !device.online || !scanAvailable() || printerBusy}
         >
-          {#if starting}<LoaderCircle size={18} class="spin" />{:else}<ScanLine size={18} />{/if} Scan
+          {#if starting}<LoaderCircle size={18} class="spin" />{:else}<ScanLine size={18} />{/if} {tr('Scan')}
         </button>
       {/if}
     </div>
@@ -121,12 +122,11 @@
       {@const owner = scannerPrinter() ?? visiblePrinters().find((p) => p.connected)}
       <p class="err small">{noScannerMessage(owner?.connected, owner?.model)}</p>
     {:else if printerBusy}
-      <p class="muted small">The printer is printing; scan when it is done.</p>
+      <p class="muted small">{tr('The printer is printing; scan when it is done.')}</p>
     {/if}
     {#if st?.button}
       <p class="muted small hint">
-        The button on the printer box scans too ({st.button.paper === 'letter' ? 'Letter' : 'A4'}, {st.button.dpi} dpi).
-        Every open page receives the scan.
+        {tr('The button on the printer box scans too ({0}, {1} dpi). Every open page receives the scan.', st.button.paper === 'letter' ? 'Letter' : 'A4', st.button.dpi)}
       </p>
     {/if}
   </section>
@@ -134,11 +134,11 @@
   <section class="card preview-card">
     <div class="paper" style:aspect-ratio={aspect} style:width={`min(100%, 520px, calc(70vh * ${aspect}))`}>
       {#if scanUi.preview && (scanning || st?.state === 'done' || scanUi.lastFile)}
-        <img src={scanUi.preview} alt="Scanned page" />
+        <img src={scanUi.preview} alt={tr('Scanned page')} />
       {:else}
         <div class="placeholder muted">
           <ScanLine size={36} strokeWidth={1.4} />
-          <span>{scanning ? 'Warming up…' : 'The page appears here while it is scanned'}</span>
+          <span>{scanning ? tr('Warming up…') : tr('The page appears here while it is scanned')}</span>
         </div>
       {/if}
       {#if scanning}
@@ -154,15 +154,15 @@
       {#if scanUi.lastFile && !scanning}
         {@const f = scanUi.lastFile}
         <div class="row wrap actions">
-          <button class="btn primary" onclick={() => openPrint(f)}><Printer size={17} /> Print a copy</button>
+          <button class="btn primary" onclick={() => openPrint(f)}><Printer size={17} /> {tr('Print a copy')}</button>
           <button
             class="btn"
             onclick={async () => {
               await addFilesToWork([f]);
-              toast('Added to Process', 'ok', [{ label: 'Open', run: () => go('process') }]);
-            }}><Layers size={17} /> Process</button
+              toast(tr('Added to Process'), 'ok', [{ label: tr('Open'), run: () => go('process') }]);
+            }}><Layers size={17} /> {tr('Process')}</button
           >
-          <button class="btn ghost" onclick={() => download(f.blob, f.name)}><Download size={17} /> Download</button>
+          <button class="btn ghost" onclick={() => download(f.blob, f.name)}><Download size={17} /> {tr('Download')}</button>
           <DavButton files={[f]} />
         </div>
       {/if}
@@ -171,7 +171,7 @@
 
   {#if recent.length}
     <section class="recent">
-      <div class="row"><h2 class="grow">Recent scans</h2><a href="#/files" class="small">All files</a></div>
+      <div class="row"><h2 class="grow">{tr('Recent scans')}</h2><a href="#/files" class="small">{tr('All files')}</a></div>
       <div class="strip">
         {#each recent as f (f.id)}
           <button class="thumb" onclick={() => openViewer(f)} title={f.name}>
