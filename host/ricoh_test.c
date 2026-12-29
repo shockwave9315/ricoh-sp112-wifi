@@ -42,6 +42,9 @@ static int wr(void *ctx, const uint8_t *d, size_t n)
     return 0;
 }
 static size_t synced;
+static int counted;
+static uint32_t counted_dots;
+static void count(void *ctx, uint32_t dots) { counted++; counted_dots = dots; }
 static int sy(void *ctx, const char *what) { synced = ((buf_t *)ctx)->n; return what ? -1 : 0; }
 static void enc_out(unsigned char *d, size_t n, void *u) { add(u, d, n); }
 
@@ -165,7 +168,8 @@ static void src_line(int kind, uint8_t *l, int w, int bpp, int y)
 static void one(const char *what, int paper, int dpi, int bpp, int kind, int dw, int dh, long mem, int pages)
 {
     buf_t out = {0};
-    printer_io_t io = {.write = wr, .sync = sy, .ctx = &out};
+    printer_io_t io = {.write = wr, .sync = sy, .toner = count, .ctx = &out};
+    counted = 0;
     const printer_driver_t *d = &drv;
     int sw = d->papers[paper].width * dpi / 2540 + dw, sh = d->papers[paper].height * dpi / 2540 + dh;
     room = mem;
@@ -179,11 +183,13 @@ static void one(const char *what, int paper, int dpi, int bpp, int kind, int dw,
         }
         CHECK(!d->page_end(j), "%s end", what);
         CHECK(synced == out.n, "%s: page %d not flushed", what, p + 1);
+        CHECK(counted == p + 1, "%s: page %d counted %d", what, p + 1, counted);
     }
     CHECK(!d->job_end(j), "%s job end", what);
     page_t pg[4];
     int n = parse(&out, pg, 4);
     CHECK(n == pages, "%s: stream: %d", what, n);
+    CHECK(n < 1 || (long)counted_dots == pg[n - 1].dots, "%s: %u dots counted, %ld in the stream", what, (unsigned)counted_dots, pg[n - 1].dots);
     for (int p = 0; p < n; p++) {
         CHECK(!strcmp(pg[p].paper, RICOH_PAPERS[paper].pjl) && pg[p].w == RICOH_PAPERS[paper].width && pg[p].h == RICOH_PAPERS[paper].height, "%s paper", what);
         uint8_t *bm = check_image(&pg[p], what);
@@ -213,6 +219,30 @@ static void one(const char *what, int paper, int dpi, int bpp, int kind, int dw,
         free(bm);
         free(pg[p].img.p);
     }
+    free(l);
+    free(out.p);
+}
+
+static int sy_dead(void *ctx, const char *what) { return -1; }
+
+// a page the printer did not take is not counted as printed
+static void uncounted(const char *what, size_t fail_at, bool sync_fails, bool abort)
+{
+    buf_t out = {.fail_at = fail_at};
+    printer_io_t io = {.write = wr, .sync = sync_fails ? sy_dead : NULL, .toner = count, .ctx = &out};
+    room = 1L << 30;
+    counted = 0;
+    void *j = drv.job_begin(&drv, &io, 600, 0, 0);
+    uint8_t *l = malloc(4961);
+    CHECK(!drv.page_begin(j, 4961, 7016, 1), "%s: begin", what);
+    for (int y = 0; y < 7016; y++) {
+        src_line(NOISE, l, 4961, 1, y);
+        drv.page_line(j, y, l);
+    }
+    int e = abort ? drv.job_abort(j) : drv.page_end(j);
+    CHECK(!counted && (abort || e < 0), "%s: counted %d, %d", what, counted, e);
+    if (!abort)
+        drv.job_abort(j);
     free(l);
     free(out.p);
 }
@@ -543,6 +573,9 @@ int main(int argc, char **argv)
     one("A4 black", 0, 600, 3, BLACK, 0, 0, MEM, 1);
     one("small source on A4", 0, 600, 1, TEXT, -700, -900, MEM, 1);
     one("big source on A4", 0, 600, 1, TEXT, 300, 200, MEM, 1);
+    uncounted("the printer stops taking the page", 1000, false, false);
+    uncounted("the page's end does not reach it", 0, true, false);
+    uncounted("a page aborted", 0, false, true);
     cut("abort, spooled", MEM, 3000, true, 0, 0);
     full();
     cut("end within a page", MEM, 3000, false, 1, 0);

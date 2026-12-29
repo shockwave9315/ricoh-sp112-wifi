@@ -8,6 +8,7 @@ import {
   pickPrinter,
   printable,
   statusLine,
+  tonerLeft,
   summaryLine,
   visible,
 } from '../src/lib/devicestate.ts';
@@ -173,4 +174,13 @@ test('the job and the navigation say the same', () => {
   assert.deepEqual(at({}, {}), ['Printing', 'Printing']);
   assert.deepEqual(at({}, { unconfirmed: true }), ['Sent, not confirmed', 'Sent, not confirmed']);
   assert.deepEqual(at({}, { printing: undefined, unconfirmed: true }), ['Sent, not confirmed', 'Ready']); // the printer is back
+});
+
+test('the toner count', () => {
+  const toner = { known: false, estimated: false, capacity: 1200, pages: 3, used: 4.5, since: 0 };
+  const p = parseState({ printers: [{ ...canon, toner }, hp] } as never).printers;
+  assert.deepEqual([p[0].toner, p[1].toner], [toner, null]);
+  assert.equal(tonerLeft(toner), null, 'nobody knows what was in the cartridge');
+  assert.equal(tonerLeft({ ...toner, known: true }), 1196);
+  assert.equal(tonerLeft({ ...toner, known: true, used: 1300 }), 0);
 });

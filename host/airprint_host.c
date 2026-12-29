@@ -25,6 +25,7 @@
 #include "oled_ui.h"
 #include "scan_service.h"
 #include "shared_buf.h"
+#include "toner.h"
 #include "webui.h"
 
 // one emulated printer
@@ -39,7 +40,7 @@ static host_printer_t s_prn[AIRPRINT_MAX_PRINTERS];
 static const printer_driver_t *s_driver;
 static int s_job;
 
-static void get_status(void *ctx, airprint_status_t *st)
+static void read_status(void *ctx, airprint_status_t *st)
 {
     host_printer_t *hp = ctx;
     st->connected = true;
@@ -76,6 +77,17 @@ static void get_status(void *ctx, airprint_status_t *st)
     st->supply[1].color = "#00FFFF#FF00FF#FFFF00";
     st->supply[1].level = 5;
     st->reasons[st->nreasons++] = "marker-supply-low-warning";
+}
+
+static void get_status(void *ctx, airprint_status_t *st)
+{
+    read_status(ctx, st);
+    toner_status(((host_printer_t *)ctx)->index, st);
+}
+
+static void page_toner(void *ctx, uint32_t dots)
+{
+    toner_page(((host_printer_t *)ctx)->index, dots);
 }
 
 static int job_open(void *ctx)
@@ -207,7 +219,7 @@ static bool http_handler(void *ctx, airprint_http_t *h, const char *method, cons
         send_oled(h);
         return true;
     }
-    return webdav_http(h, method, path) || scan_service_http(h, method, path) || events_http(h, method, path) || webui_http(h, method, path);
+    return toner_http(h, method, path) || webdav_http(h, method, path) || scan_service_http(h, method, path) || events_http(h, method, path) || webui_http(h, method, path);
 }
 
 static volatile sig_atomic_t s_button;
@@ -231,6 +243,7 @@ int main(int argc, char **argv)
         .job_write = job_write,
         .job_sync = job_sync,
         .job_close = job_close,
+        .page_toner = page_toner,
         .identify = identify,
         .owns_scanner = owns_scanner,
         .http_handler = http_handler,
@@ -254,6 +267,7 @@ int main(int argc, char **argv)
     s_prn[0].index = 0;
     s_prn[0].model = cfg.make_model;
     cfg.ctx = &s_prn[0];
+    toner_load(0, cfg.driver, NULL);
     static airprint_config_t cfg2;
     if (second) {
         cfg2 = cfg;

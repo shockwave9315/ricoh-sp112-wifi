@@ -27,6 +27,23 @@ fails = 0
 def check(what, ok, got):
     global fails; fails += not ok
     print(('ok   ' if ok else 'FAIL ') + what + ': ' + str(got))
+PAGE = 4961 * 7016 // 20        # dots at 5 %
+def state():
+    c = http.client.HTTPConnection('localhost', port, timeout=20); c.request('GET', '/api/state'); r = json.loads(c.getresponse().read()); c.close()
+    return r['printers'][0]
+def toner(body, head={'X-WebDAV': '1'}, method='POST'):
+    c = http.client.HTTPConnection('localhost', port, timeout=20); c.request(method, '/api/toner', body, head); r = c.getresponse(); r.read(); c.close()
+    return r.status
+t0 = state()['toner']; check('the toner count starts at nothing', (t0['known'], t0['pages'], t0['used'], t0['capacity']) == (False, 0, 0, 1200) and 'last' not in t0, t0)
+A = black(4961, 7016, 0, 0, 4864, 6000); s = job(A); n = 4864 * 6000; time.sleep(2.2); p = state(); t = p['toner']
+check('a page counts its dots', s == 0 and t['pages'] == 1 and abs(t['used'] - n / PAGE) < .1 and p['supplies'][0]['level'] == -2, (t, p['supplies'][0]['level']))
+s = job(urf(4961, 7016, 600, says=2) + urf(7016, 4961, 600)[12:]); s2 = job(A[:9000]); time.sleep(2.2); check('only pages that were printed count', state()['toner']['pages'] == 2, (hex(s), hex(s2), state()['toner']))
+for what, r in (('no header', toner('0 new 1200', {})), ('GET', toner('0 new 1200', method='GET')), ('too few pages', toner('0 new 99')), ('too many', toner('0 new 20001')), ('nonsense', toner('0 new 1200x')), ('another word', toner('0 old 1200')), ('no such printer', toner('5 new 1200')), ('negative', toner('-1 new 1200')), ('empty', toner('')), ('long', toner('0 new ' + '1' * 60))): check('toner request refused: ' + what, r in (400, 404), r)
+check('and nothing changed', state()['toner'] == {**t, 'pages': 2}, state()['toner'])
+r = toner('0 new 100'); p = state(); check('a new cartridge: from zero, the old one is remembered', r == 200 and p['toner']['known'] and p['toner']['used'] == 0 and p['toner']['last']['pages'] == 2 and not p['toner']['last']['known'] and p['supplies'][0]['level'] == 100, (p['toner'], p['supplies']))
+toner('0 new 100'); check('pressed twice: the old one stays', state()['toner'].get('last', {}).get('pages') == 2, state()['toner'])
+s = job(A); time.sleep(2.2); p = state(); check('what is left is estimated', p['toner']['estimated'] and p['supplies'][0]['level'] == 100 - int(n / PAGE), p['supplies'])
+toner('0 capacity 200'); p = state(); check('another capacity', p['supplies'][0]['level'] == 100 - int(n / PAGE) * 100 // 200 and p['toner']['pages'] == 1, p['supplies'])
 s = job(urf(4960, 7016, 600)); check('A4', s == 0, hex(s))
 s = job(urf(5100, 6600, 600)); check('Letter', s == 0, hex(s))
 s = job(urf(5050, 7100, 600)); check('4 mm over A4', s == 0, hex(s))

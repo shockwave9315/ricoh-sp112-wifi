@@ -55,6 +55,15 @@ typedef struct {
     char device[64];            // the attached device's USB maker + product, "" if none
     int activity;               // PRINTER_READY ...: set by the driver
     int jobs;                   // PRINTER_JOBS_*: set by the platform
+    struct {                    // the server's own count (toner.h)
+        bool counted, known;    // there is one; it began with a new cartridge
+        bool estimated;         // supply[0].level is from it
+        int capacity;           // pages at 5 % coverage
+        int pages, used10;      // sheets, and the toner used in tenths of a page at 5 %
+        int last_pages, last_used10;    // the cartridge before, 0 = none
+        bool last_known;        // it was counted from new, too
+        int64_t since;          // unix time, 0 = unknown
+    } toner;
 } airprint_status_t;
 
 typedef struct {
@@ -78,6 +87,7 @@ typedef struct {
                                                     // what NULL: flush only
     int (*job_close)(void *ctx, bool ok);       // < 0: the job's data did not all reach the printer
     void (*job_taken)(void *ctx);               // after job_close: the printer has the whole document
+    void (*page_toner)(void *ctx, uint32_t dots);   // a page reached the printer: its black dots
     void (*job_cancel)(void *ctx);              // asynchronous cancel of the running job
     void (*job_state)(void *ctx, bool printing);    // e.g. LED
     void (*identify)(void *ctx);                // Identify-Printer (blink LED)
@@ -98,6 +108,8 @@ int airprint_start(const airprint_config_t *cfg);
 // airprint_start. Returns its index, or -1 when AIRPRINT_MAX_PRINTERS are there.
 int airprint_add_printer(const airprint_config_t *cfg);
 int airprint_printer_count(void);
+// The printer's status is asked for again, not taken from the last second's
+void airprint_status_changed(int printer);
 
 // --- responses from http_handler
 // A complete response; extra_headers are full "Name: value\r\n" lines or NULL.

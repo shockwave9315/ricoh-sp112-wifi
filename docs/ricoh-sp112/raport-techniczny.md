@@ -133,6 +133,7 @@ SP 112 nie zgłasza ich standardowym stanem portu USB, tylko przez dwa zapytania
 | Toner | `0xC1` | `0x95` | 0 | 0 | 8 B, przedział w bajtach 6–7 (LE) |
 
 - Toner ma przedziały po 10%, dlatego strona pisze „ok. 35%”, a nie udaje dokładności. Zero oznacza „pusty albo nieznany”; za pusty uznawany jest tylko wtedy, gdy potwierdza to kod stanu. Ta konkretna drukarka zawsze odpowiada zerem bez kodu „pusty”, więc strona pisze „nieznany”.
+- **Licznik (wersja 1.1).** Płytka sumuje czarne punkty każdej strony, którą drukarka przyjęła, i przelicza je na strony z pokryciem 5% (4961 × 7016 / 20 ≈ 1,74 mln punktów, wkład 1200 stron, liczbę można zmienić). Dopóki nie wiadomo, ile było w kartridżu, strona pokazuje tylko zużycie. Po „Założyłem nowy toner” podaje szacowany procent i liczbę pozostałych stron. To szacunek: nie widzi wydruków z pominięciem płytki. Stan jest w pamięci flash, jeden licznik na model, zapisywany zwykle około 2 s po stronie. Gdy drukarka sama poda poziom, on ma pierwszeństwo.
 - Kody są zamieniane na standardowe `printer-state-reasons` IPP, np. 101015 → `media-empty-error`, 102003 → `cover-open-error`, 102016 → `marker-supply-empty-error`. Dzięki temu telefon może sam pokazać „brak papieru”.
 - Nieznany kod od 101000 w górę jest pokazywany jako numer, a nie ukrywany pod „Gotowa”.
 - Pyta osobne zadanie: co 2 s, gdy ktoś patrzy na stan, co 5 s w trakcie wysyłania zadania, inaczej raz na minutę. Częściej niż co 5 s pyta też wtedy, gdy drukarka od ponad 3 s nie przyjmuje danych albo zgłosiła błąd.
@@ -146,12 +147,13 @@ SP 112 nie zgłasza ich standardowym stanem portu USB, tylko przez dwa zapytania
 
 | Test | Wynik |
 |---|---|
-| Sterownik: składnia PJL, zgodność z JBIG-KIT, brak pamięci, zerwane USB, anulowanie, szarości, kody | 148 027 sprawdzeń, 0 błędów, z ASan i UBSan |
+| Sterownik: składnia PJL, zgodność z JBIG-KIT, brak pamięci, zerwane USB, anulowanie, szarości, kody | 148 056 sprawdzeń, 0 błędów, z ASan i UBSan |
 | Losowe strony | 2 × 25, 0 błędów |
 | Uszkodzone dokumenty i żądania IPP (fuzzing z ASan i UBSan) | około 20 500 dokumentów i 10 300 żądań, po kolejnych trzech rundach poprawek jeszcze 57 666 i 28 469, 0 błędów |
-| Limity: rozmiar strony, wolny nadawca, anulowanie, druga praca naraz, zadeklarowana liczba stron, położenie czarnych punktów w wyniku, zamykanie połączeń, stan kartki, filtr CUPS | 52 z 52 |
+| Limity: rozmiar strony, wolny nadawca, anulowanie, druga praca naraz, zadeklarowana liczba stron, położenie czarnych punktów w wyniku, zamykanie połączeń, stan kartki, filtr CUPS, licznik tonera | 70 z 70 |
+| Licznik tonera: zapis, awaria pamięci flash, zmiana gniazda i modelu; cztery celowo zepsute wersje kodu są wykrywane | zaliczone |
 | Czekanie na papier i start druku razem z aktualizacją i z końcem poprzedniego zadania, rozpoznanie końca druku (prawdziwe funkcje, udawany zegar) | 18 z 18 |
-| Strona WWW: testy jednostkowe | 35 z 35 |
+| Strona WWW: testy jednostkowe | 36 z 36 |
 | Strona WWW: pełny przebieg w Chromium z emulowaną drukarką i skanerem | zaliczony |
 | Polska strona ze wszystkimi 22 znanymi kodami drukarki | poprawna |
 | Dokument 50-stronicowy (612 MB rastra) przez serwer uruchomiony na PC | 50 z 50 stron |
@@ -168,6 +170,9 @@ SP 112 nie zgłasza ich standardowym stanem portu USB, tylko przez dwa zapytania
 | Odczyt stanu (uśpiona, rozgrzewanie, gotowa) | ✔ | |
 | Krzywa szarości | wydrukowana, nieoceniona | ✔ |
 | Poziom tonera | drukarka go nie podaje | ✔ |
+| Licznik zużycia: liczenie stron i zachowanie po restarcie programowym | ✔ | ✔ |
+| Przycisk nowego tonera i procent | | ✔ |
+| Windows 11 z wbudowanym sterownikiem IPP | zadanie przyjęte i zakończone (1 strona) | |
 | Brak papieru: komunikat i dokończenie po naciśnięciu Start (1 i 5 stron, wcześniejsze wersje programu) | ✔ | ✔ |
 | Brak papieru, gdy pamięć drukarki jest pełna (9 gęstych stron, ponad 3 minuty bez przyjmowania danych) | ✔ | ✔ |
 | Pozostałe komunikaty błędów (pokrywa, toner, przełożenie papieru) | | ✔ |
@@ -260,7 +265,7 @@ Na prawdziwej drukarce sprawdzony jest brak papieru, także przy dokumencie wię
 
 ### Czy Windows 11 drukuje bez sterownika Ricoha?
 
-Nie sprawdzone. Wydruk z laptopa poszedł przez własny skrypt mówiący IPP, a nie przez systemowe „Drukuj” w Windows. Płytka ogłasza to, czego używa druk bezsterownikowy (IPP Everywhere, PWG Raster, podtyp `_print`), więc jest szansa, że zadziała, ale to nie jest dowód. Z Windows na pewno działa strona WWW płytki: wybiera się w niej PDF lub obraz i drukuje z przeglądarki.
+Tak. Windows 11 sam znalazł drukarkę („Dodaj urządzenie”), dodał ją z wbudowanym „Microsoft IPP Class Driver” i wysłał PDF, a płytka przyjęła i zakończyła zadanie (1 strona, 13 s). Sprawdzone na jednym laptopie. Druga droga to strona WWW płytki: wybiera się w niej PDF lub obraz.
 
 ### Czy zadania mają ograniczenia?
 

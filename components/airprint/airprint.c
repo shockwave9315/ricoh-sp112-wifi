@@ -1073,6 +1073,13 @@ static int pipe_sync(void *ctx, const char *what)
     return r;
 }
 
+static void pipe_toner(void *ctx, uint32_t dots)
+{
+    pipe_t *p = ctx;
+    if (p->cfg->page_toner)
+        p->cfg->page_toner(p->cfg->ctx, dots);
+}
+
 static int pipe_page_begin(void *user, const raster_page_t *pg)
 {
     pipe_t *p = user;
@@ -1099,7 +1106,7 @@ static int pipe_page_begin(void *user, const raster_page_t *pg)
     }
     if (!p->drv_job) {
         p->paper = paper;
-        p->io = (printer_io_t){.write = pipe_write, .sync = pipe_sync, .ctx = p};
+        p->io = (printer_io_t){.write = pipe_write, .sync = pipe_sync, .toner = pipe_toner, .ctx = p};
         p->dpi = pg->dpi;
         static const char *const SIDES[] = {"one-sided", "two-sided long edge", "two-sided short edge"};
         LOGI("job %d: %s %d dpi, %s, %s", p->job->id, d->papers[paper].name, pg->dpi,
@@ -1180,6 +1187,12 @@ static void status_expire(prn_t *pr)
     pthread_mutex_lock(&pr->cache_lock);
     pr->cached_at = 0;
     pthread_mutex_unlock(&pr->cache_lock);
+}
+
+void airprint_status_changed(int printer)
+{
+    if (printer >= 0 && printer < s_nprn)
+        status_expire(&s_prn[printer]);
 }
 
 // The status, and whether the printer is done with the jobs it took
@@ -1723,7 +1736,17 @@ static size_t printer_json(prn_t *pr, char *buf, size_t p, size_t n)
         STR(st.supply[i].color);
         PUT(",\"level\":%d}", st.supply[i].level);
     }
-    PUT("],\"active\":%d,\"jobs\":[", pr->active ? pr->active->id : 0);
+    PUT("]");
+    if (st.toner.counted) {
+        PUT(",\"toner\":{\"known\":%s,\"estimated\":%s,\"capacity\":%d,\"pages\":%d,\"used\":%d.%d,\"since\":%lld",
+            st.toner.known ? "true" : "false", st.toner.estimated ? "true" : "false", st.toner.capacity,
+            st.toner.pages, st.toner.used10 / 10, st.toner.used10 % 10, (long long)st.toner.since);
+        if (st.toner.last_pages)
+            PUT(",\"last\":{\"pages\":%d,\"used\":%d.%d,\"known\":%s}", st.toner.last_pages, st.toner.last_used10 / 10,
+                st.toner.last_used10 % 10, st.toner.last_known ? "true" : "false");
+        PUT("}");
+    }
+    PUT(",\"active\":%d,\"jobs\":[", pr->active ? pr->active->id : 0);
     int listed = 0;
     job_t *list[MAX_JOBS];
     int nlist = jobs_newest_first(list);

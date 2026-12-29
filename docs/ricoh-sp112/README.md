@@ -2,15 +2,16 @@
 
 Stara laserówka Ricoh SP 112 ma tylko USB i własny język strony (DDST). Płytka ESP32-S3 udaje w sieci drukarkę AirPrint, przelicza strony i wysyła je do drukarki po USB. Nie potrzeba dodatkowego komputera ani sterownika Ricoha.
 
-**Stan:** wersja `v1.0`, działa na prawdziwej drukarce z laptopa i telefonu z Androidem. Sprawdzony jest też brak papieru w połowie 9-stronicowego dokumentu większego niż pamięć drukarki. Niesprawdzone: iPhone, systemowe „Drukuj” w Windows 11 bez sterownika, otwarcie pokrywy i wyjęcie USB w trakcie druku.
+**Stan:** wersja `v1.1`, działa na prawdziwej drukarce z Windows 11 (wbudowany sterownik) i telefonu z Androidem. Sprawdzony jest też brak papieru w połowie 9-stronicowego dokumentu większego niż pamięć drukarki. Próba z brakiem papieru była robiona na `v1.0`. Niesprawdzone: iPhone, przycisk nowego tonera na prawdziwej płytce, otwarcie pokrywy i wyjęcie USB w trakcie druku.
 
 ## Co dodaliśmy do projektu bazowego
 
 - sterownik `components/printers/ricoh_ddst.c`: JBIG liczony linia po linii, strumień taki sam jak z oryginalnego sterownika Windows,
 - stan drukarki i komunikaty (brak papieru, pokrywa, toner), także w trakcie druku,
+- licznik tonera (`components/airprint/toner.c`): drukarka z naszej próby nie podaje poziomu, więc płytka liczy czarne punkty; po „Założyłem nowy toner” na stronie płytki pokazuje szacowany procent i liczbę stron,
 - polska strona WWW (`web/src/lib/pl.ts`, język w `web/.env.production`),
 - szyfrowana aktualizacja i dziennik przez Wi-Fi na hasło (`src/remote_auth.h`, `tools/remote.py`), z powrotem do poprzedniej wersji, gdy nowa nie działa,
-- limity i odporność na błędne dokumenty oraz testy: `host/ricoh_test.c`, `host/fuzz_test.c`, `host/limits_test.py`, `host/usb_logic_test.py`, `host/remote_auth_test.py`.
+- limity i odporność na błędne dokumenty oraz testy: `host/ricoh_test.c`, `host/fuzz_test.c`, `host/limits_test.py`, `host/usb_logic_test.py`, `host/toner_test.c`, `host/toner_store_test.py`, `host/remote_auth_test.py`.
 
 ## Podłączenie
 

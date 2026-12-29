@@ -19,11 +19,13 @@
 #include "freertos/task.h"
 #include "local_config.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "print_job.h"
 #include "printer_driver.h"
 #include "scan_service.h"
 #include "shared_buf.h"
 #include "status_led.h"
+#include "toner.h"
 #include "usb_printer.h"
 #include "webui.h"
 
@@ -114,10 +116,130 @@ static void add_reason(airprint_status_t *st, const char *reason)
 #define QUERY_FAILS 3           // unanswered this often in a row: only once a minute
 static pthread_mutex_t s_query_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// What the printer says that the driver may not know: whole new answers go to
+// the log, the first few after the start
+#define ANSWERS_LOGGED 16
+static void log_answer(int slot, uint8_t request, const uint8_t *buf, int len)
+{
+    static struct { uint8_t request; uint32_t hash; } seen[4];
+    static int logged;
+    uint32_t hash = 2166136261u ^ (uint32_t)slot;
+    bool text = len > 8;
+    for (int i = 0; i < len; i++) {
+        hash = (hash ^ buf[i]) * 16777619u;
+        text = text && (buf[i] < 0x7f || !buf[i]);
+    }
+    int k = 0;
+    while (k < 3 && seen[k].request && seen[k].request != request)
+        k++;
+    if (logged >= ANSWERS_LOGGED || len <= 0 || (seen[k].request == request && seen[k].hash == hash))
+        return;
+    seen[k].request = request;
+    seen[k].hash = hash;
+    logged++;
+    if (text)
+        while (len > 1 && !buf[len - 1])
+            len--;
+    char line[161];
+    const int step = text ? 160 : 50;
+    for (int at = 0; at < len; at += step) {
+        int n = 0;
+        for (int i = at; i < len && i < at + step; i++)
+            n += snprintf(line + n, sizeof(line) - n, text ? "%c" : "%02x ", text && buf[i] < 0x20 ? '|' : buf[i]);
+        ESP_LOGI(TAG, "[%d] answer to 0x%02x, %d bytes: %s", slot, request, len, line);
+    }
+}
+
 static int query_ctrl_in(void *ctx, uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint8_t *buf,
                          size_t len)
 {
-    return usb_printer_control_in(((slot_t *)ctx)->slot, type, request, value, index, buf, len);
+    int slot = ((slot_t *)ctx)->slot;
+    int n = usb_printer_control_in(slot, type, request, value, index, buf, len);
+    log_answer(slot, request, buf, n);
+    return n;
+}
+
+static bool slot_live(int slot);
+
+// The toner counters live in NVS, one per model (a second printer of the same
+// model has its own), so the count follows a printer that comes back in the
+// other slot, as its queue does. Only from query_task: the server's threads
+// have their stacks in PSRAM, which is out of reach while flash is written.
+#define TONER_NVS "toner"
+
+static bool toner_failed(const char *what, esp_err_t err)
+{
+    static esp_err_t told;
+    if (err != told)
+        ESP_LOGW(TAG, "cannot %s the toner count: %s", what, esp_err_to_name(err));
+    told = err;
+    return false;
+}
+
+// false: not saved, the count is still only in memory
+static bool toner_save(int slot, const char *key)
+{
+    toner_data_t d;
+    if (!key[0] || !toner_to_save(slot, &d))
+        return true;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TONER_NVS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, key, &d, sizeof(d));
+        if (err == ESP_OK)
+            err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        toner_unsaved(slot);
+        return toner_failed("save", err);
+    }
+    ESP_LOGI(TAG, "[%d] toner: %u sheets counted, saved", slot, (unsigned)d.pages);
+    return true;
+}
+
+static void toner_store(int slot, const printer_driver_t *drv)
+{
+    static char held[USB_PRINTER_SLOTS][16];    // the counter each slot has
+    if (!toner_save(slot, held[slot]))
+        return;     // another count must not take its place yet
+    bool live = slot_live(slot);
+    if (!live && (held[slot][0] || slot > 0))
+        return;     // keeps what it had
+    int nth = 0;
+    for (int j = 0; j < USB_PRINTER_SLOTS; j++) {
+        if (j == slot || !slot_live(j) || print_job_driver(j) != drv)
+            continue;
+        if (!live)
+            return; // printer 0 is attached elsewhere now
+        nth += j < slot;
+    }
+    char key[16];
+    snprintf(key, sizeof(key), "%.12s.%d", drv->id, nth);
+    if (!strcmp(key, held[slot]))
+        return;
+    for (int j = 0; j < USB_PRINTER_SLOTS; j++) {
+        if (j != slot && !strcmp(key, held[j])) {
+            toner_move(j, slot);
+            held[j][0] = 0;
+            strcpy(held[slot], key);
+            return;
+        }
+    }
+    nvs_handle_t h;
+    toner_data_t d;
+    size_t len = sizeof(d);
+    esp_err_t err = ESP_ERR_NVS_NOT_FOUND;
+    if (drv->page_dots && (err = nvs_open(TONER_NVS, NVS_READONLY, &h)) == ESP_OK) {
+        err = nvs_get_blob(h, key, &d, &len);
+        nvs_close(h);
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && err != ESP_ERR_NVS_INVALID_LENGTH) {
+        toner_failed("read", err);
+        return;     // do not start a new count over the saved one
+    }
+    toner_load(slot, drv, err == ESP_OK && len == sizeof(d) ? &d : NULL);
+    strcpy(held[slot], key);
 }
 
 static void query_set(slot_t *s, const char *data)
@@ -176,6 +298,7 @@ static void query_task(void *arg)
         for (int i = 0; i < USB_PRINTER_SLOTS; i++) {
             slot_t *s = &s_slots[i];
             const printer_driver_t *drv = print_job_driver(i);
+            toner_store(i, drv);
             usb_printer_info_t info;
             if (!drv->query || !usb_printer_get_info(i, &info) || !info.supported) {
                 query_set(s, "");
@@ -219,7 +342,7 @@ static void query_task(void *arg)
     }
 }
 
-static void get_status(void *ctx, airprint_status_t *st)
+static void read_status(void *ctx, airprint_status_t *st)
 {
     slot_t *s = ctx;
     st->connected = usb_printer_connected(s->slot);
@@ -270,8 +393,19 @@ static void get_status(void *ctx, airprint_status_t *st)
     }
 }
 
+static void get_status(void *ctx, airprint_status_t *st)
+{
+    read_status(ctx, st);
+    toner_status(((slot_t *)ctx)->slot, st);
+}
+
 // ---------------------------------------------------------------------------
 // job hooks
+
+static void page_toner(void *ctx, uint32_t dots)
+{
+    toner_page(((slot_t *)ctx)->slot, dots);
+}
 
 static int job_open(void *ctx)
 {
@@ -434,7 +568,7 @@ static int dev_job_close(void *ctx, bool ok)
 
 static bool web_http(airprint_http_t *h, const char *method, const char *path)
 {
-    return webdav_http(h, method, path) || scan_service_http(h, method, path) || events_http(h, method, path) || webui_http(h, method, path);
+    return toner_http(h, method, path) || webdav_http(h, method, path) || scan_service_http(h, method, path) || events_http(h, method, path) || webui_http(h, method, path);
 }
 
 static bool dev_http(void *ctx, airprint_http_t *h, const char *method, const char *path)
@@ -906,6 +1040,7 @@ static void slot_init(slot_t *s, int slot)
         .job_sync = job_sync,
         .job_close = job_close,
         .job_taken = job_taken,
+        .page_toner = page_toner,
         .job_cancel = job_cancel,
         .job_state = job_state,
         .identify = identify,
@@ -949,6 +1084,7 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
         cfg->job_sync = dev_job_sync;
         cfg->job_close = dev_job_close;
         cfg->job_taken = NULL;
+        cfg->page_toner = NULL;
         cfg->job_cancel = NULL;
         cfg->http_handler = dev_http;
         if (fake_scanner_init(&s_fake_scanner, DEV_SCANNER_RATE) == 0) {
@@ -974,7 +1110,7 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
     }
     if (events_start() != 0)
         return ESP_FAIL;
-    if (!dev && xTaskCreate(query_task, "prn_query", 4096, NULL, 3, NULL) != pdPASS)
+    if (!dev && xTaskCreate(query_task, "prn_query", 6144, NULL, 3, NULL) != pdPASS)
         ESP_LOGW(TAG, "no memory for the status task: no toner level");
     const esp_timer_create_args_t rargs = {.callback = mdns_retry_cb, .name = "mdns_retry"};
     esp_timer_create(&rargs, &s_mdns_retry);

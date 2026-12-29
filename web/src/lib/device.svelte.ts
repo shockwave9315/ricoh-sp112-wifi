@@ -13,7 +13,7 @@ import {
 } from './devicestate';
 import { tr } from './i18n';
 
-export type { Job, Paper, PrinterState, ScanState, Supply } from './devicestate';
+export type { Job, Paper, PrinterState, ScanState, Supply, TonerCount } from './devicestate';
 
 // the chosen printer by its IPP path, which follows the printer's model (its
 // USB slot depends on the order the hub reports the printers); v1 kept the
@@ -110,6 +110,18 @@ export async function refresh() {
   } catch {
     /* offline */
   }
+}
+
+// A new cartridge was put in, or ('capacity') only its number of pages changed
+export async function setToner(p: PrinterState, what: 'new' | 'capacity', pages: number) {
+  const r = await fetch('/api/toner', {
+    method: 'POST',
+    headers: { 'X-WebDAV': '1' }, // tells the server that its own page asks
+    cache: 'no-store',
+    body: `${p.id} ${what} ${pages}`,
+  });
+  if (!r.ok) throw new Error((await r.text()) || `HTTP ${r.status}`);
+  await refresh();
 }
 
 export function inkSummary(p: PrinterState | null): string {

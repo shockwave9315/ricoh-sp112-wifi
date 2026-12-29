@@ -44,6 +44,8 @@ typedef struct {
     int (*sync)(void *ctx, const char *what);
     // optional: called every 64 lines of a test page (yield, log progress)
     void (*progress)(void *ctx, int line, int lines);
+    // optional: a page reached the printer; this many dots of it are black
+    void (*toner)(void *ctx, uint32_t dots);
     void *ctx;
 } printer_io_t;
 
@@ -71,6 +73,9 @@ typedef struct printer_driver {
     const printer_paper_t *papers;              // the first is the default
     int npapers;
     int margin_left, margin_right, margin_top, margin_bottom;   // unprintable borders, 1/100 mm
+    // optional: for counting the toner used (toner.h)
+    uint32_t page_dots;         // black dots of a page at 5 % coverage, 0 = not counted
+    uint32_t toner_pages;       // pages at 5 % a full cartridge prints
     const void *model;          // the driver's own data (e.g. the Canon stream variant)
 
     // --- a job: pages of raster lines at one dpi on one paper.

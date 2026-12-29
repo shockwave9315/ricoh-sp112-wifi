@@ -308,7 +308,11 @@ static int page_end(void *job)
     // the page's last bytes too: the next page may take long to arrive
     if (!j->err && j->io.sync && j->io.sync(j->io.ctx, NULL) < 0)
         j->err = -1;
-    j->pages += !j->err;
+    if (!j->err) {
+        j->pages++;
+        if (j->io.toner)
+            j->io.toner(j->io.ctx, j->dots);
+    }
     return j->err;
 }
 
@@ -533,6 +537,9 @@ const printer_driver_t ricoh_sp112_driver = {
     // A5 works but is not offered: every paper listed is announced as loaded
     // (media-ready), and a phone may then pick A5 with A4 in the tray
     .npapers = 2,
+    // the cartridge: 1200 pages by ISO/IEC 19752, as Ricoh says
+    .page_dots = 4961 * 7016 / 20,
+    .toner_pages = 1200,
     .margin_left = 463,
     .margin_right = 463,
     .margin_top = 463,

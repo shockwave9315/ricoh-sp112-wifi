@@ -36,6 +36,7 @@ host/airprint_jobs_test
 host/airprint_jobs_test.dSYM/
 host/ufr2_failure_test
 host/ufr2_failure_test.dSYM/
+host/toner_test
 host/out/
 host/*.prn
 host/*.png

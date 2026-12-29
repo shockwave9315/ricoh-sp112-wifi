@@ -6,14 +6,14 @@
   import CircleStop from '@lucide/svelte/icons/circle-stop';
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
   import FileCheck from '@lucide/svelte/icons/file-check';
-  import { device, scanAvailable, scannerPrinter, selectPrinter, visiblePrinters, type Job, type PrinterState, type Supply } from '../lib/device.svelte';
+  import { device, scanAvailable, scannerPrinter, selectPrinter, setToner, visiblePrinters, type Job, type PrinterState, type Supply } from '../lib/device.svelte';
   import { DEFAULT_PATH, cancelJob, identifyPrinter, statusOk, statusText } from '../lib/ipp';
   import { addFile, formatSize, isSupported } from '../lib/files.svelte';
   import { openPrint, pickFiles, toast } from '../lib/ui.svelte';
   import { renderJob, sendJob } from '../lib/print';
   import { testPageSource } from '../lib/testpage';
   import { marginsFromHmm, sheetFromHmm } from '../lib/layout';
-  import { isPrinting, isUnheard, jobLabel, needsHelp } from '../lib/devicestate';
+  import { isPrinting, isUnheard, jobLabel, needsHelp, tonerLeft } from '../lib/devicestate';
   import { LOCALE, count, server, tr } from '../lib/i18n';
 
   // one section per printer; an empty second slot is not shown
@@ -145,6 +145,31 @@
     }
   }
 
+  // the form for a new cartridge: which printer's is open, and its pages
+  let changing = $state(-1);
+  let capacity = $state(1200);
+
+  function number(n: number): string {
+    return n.toLocaleString(LOCALE, { maximumFractionDigits: n < 10 ? 1 : 0 });
+  }
+
+  function openToner(p: PrinterState) {
+    capacity = p.toner?.capacity ?? 1200;
+    changing = p.id;
+  }
+
+  async function saveToner(p: PrinterState, what: 'new' | 'capacity') {
+    const pages = Math.round(Number(capacity));
+    if (!(pages >= 100 && pages <= 20000)) return toast(tr('Pages: a number from 100 to 20000'), 'error');
+    try {
+      await setToner(p, what, pages);
+      changing = -1;
+      toast(what === 'new' ? tr('Counting from a new cartridge') : tr('Saved'), 'ok');
+    } catch (e) {
+      toast(tr('Failed: {0}', (e as Error).message), 'error');
+    }
+  }
+
   async function identify(p: PrinterState | undefined) {
     try {
       await identifyPrinter(p?.path || DEFAULT_PATH);
@@ -251,7 +276,7 @@
     {#if p.supported}
       <section class="card card-pad">
         <h2>{p.color ? tr('Ink') : tr('Toner')}</h2>
-        {#if p.supplies.length}
+        {#if p.supplies.length && !(p.toner && p.supplies.every((s) => s.level < 0))}
           <div class="inks">
             {#each p.supplies as s}
               <div class="ink">
@@ -262,11 +287,38 @@
               </div>
             {/each}
           </div>
-          <p class="muted small">{p.color ? tr('Refilled cartridges report "unknown".') : p.supplies.every((s) => s.level < 0) ? tr('The printer does not know how much toner is left.') : tr('The printer reports its toner in steps of 10%.')}</p>
-        {:else}
+          <p class="muted small">{p.toner?.estimated ? tr('An estimate: the printer box counts the black dots it prints.') : p.color ? tr('Refilled cartridges report "unknown".') : p.supplies.every((s) => s.level < 0) ? tr('The printer does not know how much toner is left.') : tr('The printer reports its toner in steps of 10%.')}</p>
+        {:else if p.toner && !p.toner.known}
+          <p class="muted small">{tr('The printer does not know how much toner is left. The printer box counts what is used; what is left shows after you put in a new cartridge.')}</p>
+        {:else if !p.toner}
           <p class="muted">
             {p.connected ? (p.color ? tr('The printer has not reported its ink yet.') : tr('The printer has not reported its toner yet.')) : tr('No printer connected.')}
           </p>
+        {/if}
+        {#if p.toner}
+          {@const t = p.toner}
+          {@const left = tonerLeft(t)}
+          <dl class="count small">
+            {#if left !== null}<dt>{tr('Normal pages left')}</dt><dd>{tr('about {0}', number(left))}</dd>{/if}
+            <dt>{tr('Toner used, in normal pages')}</dt><dd>{number(t.used)}</dd>
+            <dt>{tr('Sheets printed')}</dt><dd>{number(t.pages)}</dd>
+            {#if t.since}<dt>{tr('Counted since')}</dt><dd>{new Date(t.since * 1000).toLocaleDateString(LOCALE)}</dd>{/if}
+            {#if t.last}<dt>{t.last.known ? tr('The cartridge before, in normal pages') : tr('The cartridge before, only since counting began')}</dt><dd>{number(t.last.used)}</dd>{/if}
+          </dl>
+          <p class="muted small">{tr('A normal page is 5% black, as on the cartridge box. Prints that bypass the printer box are not counted.')}</p>
+          {#if changing === p.id}
+            <label class="pages small">
+              {tr('Pages the new cartridge prints (from its box)')}
+              <input class="input" type="number" min="100" max="20000" step="100" bind:value={capacity} />
+            </label>
+            <div class="row wrap">
+              <button class="btn primary" onclick={() => saveToner(p, 'new')}>{tr('Count from zero')}</button>
+              {#if t.known}<button class="btn" onclick={() => saveToner(p, 'capacity')}>{tr('Change the pages only')}</button>{/if}
+              <button class="btn ghost" onclick={() => (changing = -1)}>{tr('Cancel')}</button>
+            </div>
+          {:else}
+            <button class="btn" onclick={() => openToner(p)} disabled={!device.online}>{tr('I put in new toner')}</button>
+          {/if}
         {/if}
       </section>
 
@@ -383,6 +435,25 @@
   }
   .ink .bar > div {
     border-radius: 5px;
+  }
+  .count {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 14px;
+    margin: 12px 0;
+  }
+  .count dd {
+    margin: 0;
+    font-weight: 600;
+    text-align: right;
+  }
+  .pages {
+    display: grid;
+    gap: 6px;
+    margin: 14px 0 10px;
+  }
+  .count ~ .btn {
+    margin-top: 12px;
   }
   .jobs {
     list-style: none;

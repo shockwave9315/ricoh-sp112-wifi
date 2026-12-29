@@ -38,6 +38,18 @@ export interface HmmMargins {
   b: number;
 }
 
+// the toner used, counted by the device (components/airprint/include/toner.h);
+// "used" is in pages at 5 % coverage
+export interface TonerCount {
+  known: boolean; // counted from a new cartridge
+  estimated: boolean; // the supply's level is from this count
+  capacity: number; // pages at 5 % a full cartridge prints
+  pages: number; // sheets
+  used: number;
+  since: number; // unix time, 0 = unknown
+  last?: { pages: number; used: number; known: boolean }; // the cartridge before (known: counted from new)
+}
+
 export interface PrinterState {
   id: number; // slot
   path: string; // IPP resource: /ipp/print, /ipp/print2
@@ -51,6 +63,7 @@ export interface PrinterState {
   message: string;
   reasons: string[];
   supplies: Supply[];
+  toner: TonerCount | null; // null: not counted
   active: number;
   jobs: Job[];
   color: boolean;
@@ -114,6 +127,7 @@ function printerOf(raw: Partial<PrinterState> | null | undefined, i: number): Pr
     message: r.message || '',
     reasons: r.reasons || [],
     supplies: r.supplies || [],
+    toner: r.toner || null,
     active: r.active || 0,
     jobs: r.jobs || [],
     color: r.color ?? true,
@@ -169,6 +183,11 @@ export function canScan(st: DeviceState): boolean {
 // a sheet of a finished job is still on its way
 export function isPrinting(p: PrinterState): boolean {
   return p.jobs.some((j) => j.printing && !j.unconfirmed);
+}
+
+// how many more pages at 5 % coverage; null = the count did not begin with a full cartridge
+export function tonerLeft(t: TonerCount): number | null {
+  return t.known ? Math.max(0, Math.round(t.capacity - t.used)) : null;
 }
 
 // somebody has to do something at the printer

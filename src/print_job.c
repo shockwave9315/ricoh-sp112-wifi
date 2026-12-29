@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "toner.h"
 #include "usb_printer.h"
 
 static const char *TAG = "print_job";
@@ -226,6 +227,11 @@ static void printer_label(int slot, char *out, size_t n)
     snprintf(out, n, "PRINTER: %s %04X:%04X", model, info.vid, info.pid);
 }
 
+static void test_toner(void *ctx, uint32_t dots)
+{
+    toner_page(((test_out_t *)ctx)->slot, dots);
+}
+
 esp_err_t print_job_test_page(int slot, bool dry_run, int dpi, print_stats_t *stats)
 {
     const printer_driver_t *d = print_job_driver(slot);
@@ -246,7 +252,8 @@ esp_err_t print_job_test_page(int slot, bool dry_run, int dpi, print_stats_t *st
     ESP_LOGI(TAG, "[%d] %s: %s test page at %d dpi, free heap %lu", slot, dry_run ? "dry run" : "printing", d->id, dpi,
              (unsigned long)esp_get_free_heap_size());
     test_out_t out = {.slot = slot, .dry_run = dry_run};
-    printer_io_t io = {.write = test_write, .sync = dry_run ? NULL : test_sync, .progress = test_progress, .ctx = &out};
+    printer_io_t io = {.write = test_write, .sync = dry_run ? NULL : test_sync, .progress = test_progress,
+                       .toner = dry_run ? NULL : test_toner, .ctx = &out};
     err = d->test_page(d, &io, dpi, label) == 0 ? ESP_OK : ESP_FAIL;
     if (!dry_run) {
         // resets the printer after a failure, before releasing it

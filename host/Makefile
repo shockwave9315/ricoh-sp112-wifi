@@ -4,7 +4,7 @@ CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefine
 CFLAGS += -ffp-contract=off
 BJL = ../components/canon_bjl/canon_bjl.c ../components/canon_bjl/testpage.c ../components/canon_bjl/bjl_render.c
 AIRPRINT = ../components/airprint/airprint.c ../components/airprint/ipp.c ../components/airprint/raster.c \
-           ../components/airprint/events.c ../components/airprint/printer_driver.c
+           ../components/airprint/events.c ../components/airprint/printer_driver.c ../components/airprint/toner.c
 PRINTERS = ../components/printers/printers.c ../components/printers/canon_pixma.c ../components/printers/canon_ufr2.c ../components/printers/tp_label.c \
            ../components/printers/brother_hbp.c ../components/printers/brother_laser.c \
            ../components/printers/hp_pcl3gui.c ../components/printers/hp_deskjet.c \
@@ -18,7 +18,7 @@ INC = -I../components/canon_bjl/include -I../components/airprint/include -I../co
       -I../components/scanner/include -I../components/scanner -I../components/webui/include \
       -I../components/oled/include -I../components/printers/include -I../components/printers/jbig -I../components/printers
 
-all: bjl_host airprint_host scan_host oled_host rastertoprinter ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test
+all: bjl_host airprint_host scan_host oled_host rastertoprinter ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test toner_test
 
 bjl_host: bjl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.c ../components/canon_bjl/include/*.h \
           ../components/airprint/include/printer_driver.h
@@ -58,6 +58,13 @@ oled_host: oled_host.c $(OLED) ../components/oled/include/*.h ../components/airp
 airprint_jobs_test: airprint_jobs_test.c $(AIRPRINT) $(PRINTERS) $(BJL) ../components/airprint/include/*.h
 	$(CC) $(CFLAGS) $(INC) airprint_jobs_test.c $(filter-out ../components/airprint/airprint.c,$(AIRPRINT)) $(PRINTERS) $(BJL) -lm -lpthread -o $@
 
+toner_test: toner_test.c ../components/airprint/toner.c ../components/airprint/include/*.h $(PRINTERS) $(BJL)
+	$(CC) $(CFLAGS) $(INC) toner_test.c ../components/airprint/toner.c ../components/airprint/printer_driver.c $(PRINTERS) $(BJL) -lm -lpthread -o $@
+
+# for toner_store_test.py
+toner_store:
+	$(CC) $(CFLAGS) -w $(INC) $(TONER_STORE).c ../components/airprint/toner.c ../components/airprint/printer_driver.c $(PRINTERS) $(BJL) -lm -lpthread -o $(TONER_STORE)
+
 ufr2_failure_test: ufr2_failure_test.c ../components/printers/canon_ufr2.c ../components/printers/canon_ufr2.h ../components/airprint/include/printer_driver.h
 	$(CC) $(CFLAGS) $(INC) ufr2_failure_test.c -o $@
 
@@ -77,4 +84,4 @@ kpsl_host: kpsl_host.c $(BJL) $(PRINTERS) ../components/airprint/printer_driver.
 bjl_host airprint_host kpsl_host: ../components/printers/jbig/*.h ../components/airprint/include/printer_driver.h
 
 clean:
-	rm -rf bjl_host airprint_host scan_host oled_host rastertoprinter kpsl_host ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test fuzz_test out *.prn *.png *.raw
+	rm -rf bjl_host airprint_host scan_host oled_host rastertoprinter kpsl_host ufr2_host airprint_jobs_test ufr2_failure_test ricoh_test toner_test fuzz_test out *.prn *.png *.raw
