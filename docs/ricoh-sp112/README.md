@@ -28,6 +28,13 @@ Płytka ESP32-S3 z PSRAM (używana: 16 MB flash). Port „USB” płytki → kab
 
 Strona drukarki: `http://<HOSTNAME z .env>.local` albo adres IP płytki. Po dołożeniu papieru naciśnij **Start** na drukarce.
 
+## Zanim użyjesz
+
+- **Tylko w zaufanej sieci domowej.** Druk i strona WWW nie mają logowania ani szyfrowania, więc każdy w tej samej sieci może drukować. Nie wystawiaj płytki do Internetu.
+- Kto ma płytkę w ręku, może odczytać z niej hasło do Wi-Fi: pamięć flash nie jest szyfrowana.
+- Lutowanie zworki, zasilanie i wgrywanie robisz na własną odpowiedzialność. Sprawdzone na jednej drukarce i jednej płytce, bez gwarancji.
+- Projekt hobbystyczny, niezwiązany z firmami Ricoh ani Apple. Nazwy i znaki należą do ich właścicieli i służą tu tylko do opisania zgodności. Repozytorium nie zawiera sterownika ani programów Ricoha.
+
 ## Dokumenty
 
 - [raport-techniczny.md](raport-techniczny.md): jak to działa, pomiary i ograniczenia,

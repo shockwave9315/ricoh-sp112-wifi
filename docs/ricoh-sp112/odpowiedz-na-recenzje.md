@@ -180,7 +180,7 @@ Wszystkie siedem uwag potwierdziło się w kodzie i jest poprawione. Wersja jest
 
 | ID | Co zrobiono | Test regresji |
 |---|---|---|
-| R11 | papier wybierany z obu wymiarów i tylko spośród tych, na których strona się mieści (tolerancja 6 mm). Każda strona zadania sprawdzana względem papieru zadania. Strona bokiem = `0x0411`, nic nie idzie do drukarki. Obracania nie dodawałem: robi to klient | `limits_test.py`: Twoje prostokąty w X = 1500 i 5500 odrzucone, druga strona bokiem odrzucona. Dla A4 i Letter czarny prostokąt w każdym z czterech rogów, `DOTCOUNT` zgodny co do punktu |
+| R11 | papier wybierany z obu wymiarów i tylko spośród tych, na których strona się mieści (tolerancja 6 mm). Każda strona zadania sprawdzana względem papieru zadania. Strona bokiem = `0x0411`, nic nie idzie do drukarki. Obracania nie dodawałem: robi to klient | `limits_test.py`: prostokąty recenzenta w X = 1500 i 5500 odrzucone, druga strona bokiem odrzucona. Dla A4 i Letter czarny prostokąt w każdym z czterech rogów, `DOTCOUNT` zgodny co do punktu |
 | R4.2 | osobny czas `wait_end`, ustawiany w chwili ustąpienia przyczyny; `out_progress` oznacza już tylko postęp USB | `usb_logic_test.py`: wznowienie po 105–118 s dla 895 momentów włożenia papieru, 0 strat |
 | R9.2 | `bind()` i `listen()` wykonują się w `airprint_start()`, przed utworzeniem wątku, więc błąd portu 631 wraca do `healthy()`. Pętla `accept()` się nie kończy, więc gotowości nie trzeba zerować. Brak samej strony WWW (port 80) nie blokuje druku i jest tylko w dzienniku | drugi serwer na zajętym porcie kończy się błędem. Cofnięcia z tego powodu na płytce nie próbowałem |
 | R1.2 | `job_active` jest atomowe, zajęcie przez compare-and-exchange, przy odmowie nic nie jest zapisywane. Po zajęciu sprawdzane jest też, czy drukarki nie odłączono | 300 000 jednoczesnych zakończeń i startów: 0 zablokowań. Ze starym `claim_device()` ten test wykrywa zablokowania (w jednym przebiegu 117) |
@@ -188,7 +188,7 @@ Wszystkie siedem uwag potwierdziło się w kodzie i jest poprawione. Wersja jest
 | R12 | dane po ostatniej zadeklarowanej stronie = `0x0411`, także te z bufora dekodera. Zadeklarowane strony są już wtedy wydrukowane | 1 zadeklarowana i 2 dostarczone: odrzucone; 2 i 2 oraz 0 i 2: przyjęte |
 | R10.2 | pomiar po `job_close()`, osobna pozycja „ending the job” | sztuczne 0,7 s przy zamykaniu widoczne w każdym zadaniu |
 
-**Celowo różni się od Twojej propozycji:** opróżnianie po anulowaniu nie jest ucinane od razu. Klient, który nie dostanie odpowiedzi, może wysłać całe zadanie jeszcze raz.
+**Celowo różni się od propozycji recenzenta:** opróżnianie po anulowaniu nie jest ucinane od razu. Klient, który nie dostanie odpowiedzi, może wysłać całe zadanie jeszcze raz.
 
 **Świadome ograniczenie:** do 6 mm nadmiaru strony nadal jest obcinane. Drukarka i tak nie drukuje ostatnich 4,6 mm, więc przy Letter na A4 może zniknąć najwyżej około 1,3 mm treści.
 
@@ -228,7 +228,7 @@ Wszystkie sześć uwag potwierdziło się w kodzie i jest poprawione. Wersja jes
 
 **Granica tego rozwiązania:** „Gotowe” znaczy, że drukarka zgłosiła gotowość. Nie wykryje na przykład anulowania zadania przyciskiem na drukarce.
 
-**Z Twojej listy niesprawdzonych:** brak papieru przy 5 stronach i zachowanie po naciśnięciu Start są już sprawdzone na sprzęcie (rozdział wyżej, na poprzedniej wersji programu). Cofnięcie wadliwej aktualizacji też było sprawdzone na płytce wcześniej, przy celowo zepsutej wersji.
+**Z listy recenzenta:** brak papieru przy 5 stronach i zachowanie po naciśnięciu Start są już sprawdzone na sprzęcie (rozdział wyżej, na poprzedniej wersji programu). Cofnięcie wadliwej aktualizacji też było sprawdzone na płytce wcześniej, przy celowo zepsutej wersji.
 
 **Nadal niesprawdzone na sprzęcie:** dokument większy niż pamięć drukarki przy braku papieru (R4.2), wyjęty kabel USB i otwarta pokrywa w trakcie druku, Windows 11 bez sterownika Ricoha, iPhone, praca przez 24–72 godziny.
 

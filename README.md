@@ -1,6 +1,6 @@
 # Add AirPrint / AirScan support to your old printer, using just a cheap ESP32-S3
 
-> **This copy adds the Ricoh SP 112** (USB-only mono laser, DDST/JBIG), a Polish web page and password-protected updates over WiFi. Opis po polsku: [docs/ricoh-sp112](docs/ricoh-sp112/README.md). Based on [ngxson/esp32-usb-to-airprint](https://github.com/ngxson/esp32-usb-to-airprint).
+> **This copy adds the Ricoh SP 112** (USB-only mono laser, DDST/JBIG), a Polish web page and password-protected updates over WiFi. Opis po polsku: [docs/ricoh-sp112](docs/ricoh-sp112/README.md). Based on [ngxson/esp32-usb-to-airprint](https://github.com/ngxson/esp32-usb-to-airprint). A hobby project, not affiliated with Ricoh or Apple, no warranty; for a trusted home network only.
 
 > [!IMPORTANT]
 > This project is actively looking for contributors to add support for more printers. Most importantly, you need to really own the printer you add: every driver must be tested on the real hardware, not only in emulation. See [Adding a printer](#adding-a-printer) to get started.
